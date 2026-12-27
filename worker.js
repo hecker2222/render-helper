@@ -191,9 +191,11 @@ async function tap(bmp, {x, y, key, whole}, id) {
 // SAM is unsure on dark clothes over a dark background and answers in speckles. Settle those with their surroundings, then drop loose crumbs nobody tapped.
 function calmed({p, w, h, pts}) {
   const K = [1, 4, 6, 4, 1], n = w * h, o = new Float32Array(n); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let s = 0, t = 0; for (let b = -2; b <= 2; b++) for (let a = -2; a <= 2; a++) { const X = x + a, Y = y + b; if (X < 0 || Y < 0 || X >= w || Y >= h) continue; const k = K[a + 2] * K[b + 2]; s += k * p[Y * w + X]; t += k; }
-    const v = p[y * w + x], m = s / t, u = Math.abs(m - v) > .45 ? 1 : 1 - Math.min(1, Math.abs(v - .5) * 2.2); o[y * w + x] = Math.max(0, Math.min(1, (v + (m - v) * u - .5) * 1.6 + .5)); }
+    const v = p[y * w + x], m = s / t, u = Math.abs(m - v) > .45 ? 1 : 1 - Math.min(1, Math.abs(v - .5) * 2.2); o[y * w + x] = Math.max(0, Math.min(1, (v + (m - v) * u - .46) * 5 + .5)); }
   const seen = new Uint8Array(n), kept = new Set(pts.map(([x, y]) => Math.min(h - 1, Math.floor(y * h)) * w + Math.min(w - 1, Math.floor(x * w)))), st = [];
   for (let i = 0; i < n; i++) { if (seen[i] || o[i] < .1) continue; const px = [i]; let core = 0, keep = false; seen[i] = 1; st.push(i); while (st.length) { const c = st.pop(), x = c % w; if (o[c] > .5) core++; if (kept.has(c)) keep = true; for (const j of [x ? c - 1 : -1, x < w - 1 ? c + 1 : -1, c - w, c + w]) if (j >= 0 && j < n && !seen[j] && o[j] >= .1) { seen[j] = 1; px.push(j); st.push(j); } } if (!keep && core < n * .0012) for (const c of px) o[c] = 0; }
+  // Small gaps inside that SAM half believed in are part of the character. Real gaps score close to zero and stay open.
+  seen.fill(0); for (let i = 0; i < n; i++) { if (seen[i] || o[i] > .9) continue; const px = [i]; let sum = 0, rim = false; seen[i] = 1; st.push(i); while (st.length) { const c = st.pop(), x = c % w; sum += p[c]; if (!x || x === w - 1 || c < w || c >= n - w) rim = true; for (const j of [x ? c - 1 : -1, x < w - 1 ? c + 1 : -1, c - w, c + w]) if (j >= 0 && j < n && !seen[j] && o[j] <= .9) { seen[j] = 1; px.push(j); st.push(j); } } if (!rim && px.length < n * .004 && sum / px.length > .22) for (const c of px) o[c] = 1; }
   return o;
 }
 function fine(bmp, m, w) { const e = refineEdge(pixels(bmp), bmp.width, bmp.height, m, Math.max(1, bmp.width / w)); return {mask: e.mask, tint: e.tint}; }
