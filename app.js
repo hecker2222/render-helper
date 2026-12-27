@@ -1,0 +1,364 @@
+const $ = id => document.getElementById(id), all$ = q => document.querySelectorAll(q);
+const view = $('view'), vg = view.getContext('2d'), stage = $('stage');
+let S = null, tool = 'erase', model = 'auto', picId = 0, bgi = 0;
+let cam = {x: 0, y: 0, z: 1}, mouse = null, drag = null, showOrig = false, busy = false, boxes = [], hot = -1, undo = [], redo = [], sample = null, downloads = null;
+const BGS = ['check', '#ff00e6', '#ffffff', '#000000'];
+const store = {get(k) { try { return localStorage.getItem('rh-' + k); } catch { return null; } }, set(k, v) { try { v === null ? localStorage.removeItem('rh-' + k) : localStorage.setItem('rh-' + k, v); } catch {} }};
+
+/* ---------- messages ---------- */
+let timer;
+function say(text, {stay = false, part} = {}) {
+  clearTimeout(timer); const el = $('status'), bar = el.querySelector('progress');
+  el.hidden = !text; el.firstElementChild.textContent = text || ''; bar.hidden = part === undefined; if (part !== undefined) bar.value = part;
+  if (text && !stay) timer = setTimeout(() => el.hidden = true, 5000);
+}
+
+/* ---------- cutting (in a worker, on this device) ---------- */
+const worker = new Worker(new URL('worker.js', import.meta.url), {type: 'module'}), waiting = new Map();
+let seq = 0;
+const TOTAL = {engine: 14.85e6, model: 44.07e6}, WHAT = {engine: 'Getting the cutter ready', model: 'Downloading the AI model, 44 MB, first time only'}; let kind = 'art';
+worker.onmessage = ({data}) => {
+  const w = waiting.get(data.id); if (!w) return;
+  if (data.tile) w.tile?.(data);
+  if (data.tile) return say(w.what, {stay: true, part: data.tile});
+  if (data.preview) { w.preview?.(data.preview); return; }
+  if (data.stage) return pace(data.stage === 'cutting' ? 'Taking a closer look' : data.stage === 'looking' ? 'Finding the character' : w.what, data.stage);
+  if (data.got) { if (TOTAL[data.label]) say(WHAT[data.label], {stay: true, part: data.got / TOTAL[data.label]}); return; }
+  waiting.delete(data.id); data.error ? w.no(new Error(data.error)) : w.ok(data);
+};
+worker.onerror = e => { for (const w of waiting.values()) w.no(new Error(e.message || 'the cutter could not start')); waiting.clear(); };
+// A progress bar that knows how long this device took last time.
+let pacer; const began = {};
+function pace(text, stage) {
+  clearInterval(pacer); const t0 = performance.now(), guess = +store.get('t-' + stage) || {looking: 4e3, cutting: 25e3, studying: 12e3}[stage]; began.stage = stage; began.t = t0;
+  const tick = () => say(text, {stay: true, part: 1 - Math.exp(-1.6 * (performance.now() - t0) / guess)}); tick(); pacer = setInterval(tick, 250);
+}
+function paced() { clearInterval(pacer); if (began.stage) store.set('t-' + began.stage, Math.round(performance.now() - began.t)); began.stage = null; }
+async function pick(x, y) {
+  if (busy) return; const mine = S, only = x === undefined; setBusy(true); if (S.studied !== picId) say('Studying the picture, once per picture', {stay: true});
+  try {
+    const bmp = await createImageBitmap(S.src), id = ++seq, r = await new Promise((ok, no) => { waiting.set(id, {ok, no, what: 'Studying the picture, once per picture'}); worker.postMessage({id, bmp, pick: only ? {only, key: picId} : {x: x / S.w, y: y / S.h, key: picId}}, [bmp]); });
+    if (S !== mine) return; S.studied = picId;
+    if (only) return say('Tap a part to add it. Tap a kept part to remove it.');
+    if (!r.mask) return say('Nothing clear to select there. Try another spot.');
+    const old = S.mask.slice(), m = S.mask, off = m[Math.floor(y) * S.w + Math.floor(x)] > 128;
+    for (let i = 0; i < m.length; i++) if (r.mask[i]) m[i] = off ? Math.min(m[i], 255 - r.mask[i]) : Math.max(m[i], Math.min(r.mask[i], S.rgb[i * 4 + 3]));
+    if (off) { // take the part's own glow with it
+      const R = Math.max(4, Math.round(Math.max(S.w, S.h) * .02)), W = S.w, H = S.h, g = new OffscreenCanvas(W, H), c = g.getContext('2d', {willReadFrequently: true}), d = new ImageData(W, H);
+      for (let i = 0; i < m.length; i++) d.data[i * 4 + 3] = r.mask[i] > 128 ? 255 : 0; c.putImageData(d, 0, 0); const g2 = new OffscreenCanvas(W, H), c2 = g2.getContext('2d', {willReadFrequently: true});
+      for (let a = 0; a < 16; a++) for (const k of [.5, 1]) c2.drawImage(g, Math.cos(a * Math.PI / 8) * R * k, Math.sin(a * Math.PI / 8) * R * k);
+      const wide = c2.getImageData(0, 0, W, H).data; for (let i = 0; i < m.length; i++) if (wide[i * 4 + 3] > 128 && m[i] < 250) m[i] = 0;
+    }
+    pushPatch(old, all()); refresh(all()); say(off ? 'Removed. Undo if that was wrong.' : 'Added. Undo if that was wrong.');
+  } catch (e) { say('Select failed: ' + e.message, {stay: true}); } finally { paced(); setBusy(false); }
+}
+async function runUp(f, what, tile) {
+  // Bleed the character's own colors outward over the old background, so the upscaler has no dark rim to exaggerate.
+  let from = S.src;
+  if ($('halo').checked) { from = new OffscreenCanvas(S.w, S.h); const g = from.getContext('2d'); g.drawImage(S.cut, 0, 0); g.globalCompositeOperation = 'destination-over';
+    for (const r of [1, 2, 3, 5]) for (let k = 0; k < 3; k++) for (let a = 0; a < 8; a++) g.drawImage(S.cut, Math.round(Math.cos(a * Math.PI / 4) * r), Math.round(Math.sin(a * Math.PI / 4) * r)); g.drawImage(S.src, 0, 0); }
+  const bmp = await createImageBitmap(from), id = ++seq, mask = S.mask.slice();
+  return new Promise((ok, no) => { waiting.set(id, {ok, no, what, tile}); worker.postMessage({id, bmp, up: {mask, kind, f}}, [bmp, mask.buffer]); });
+}
+async function upscale(f) {
+  if (!S || busy) return; const mine = S, t = performance.now(); setBusy(true); say('Getting the upscaler ready', {stay: true});
+  try {
+    const x = await runUp(f, f === 1 ? 'Cleaning up' : `Upscaling ${f}x. Big pictures can take a few minutes.`, d => { if (S !== mine) return; S.over ??= new OffscreenCanvas(S.w * f, S.h * f); S.over.getContext('2d').putImageData(new ImageData(d.bit, d.w, d.h), d.x, d.y); draw(); }); if (S !== mine) return;
+    const src = new OffscreenCanvas(x.w, x.h), rgb = new Uint8ClampedArray(x.rgb.buffer); src.getContext('2d', {willReadFrequently: true}).putImageData(new ImageData(rgb, x.w, x.h), 0, 0);
+    // Keep only the version before the first upscale, so memory use stays flat.
+    const prev = mine.prev || {src: mine.src, rgb: mine.rgb, mask: mine.mask, tint: mine.tint, w: mine.w, h: mine.h}, orig = mine.orig;
+    setPicture(x.w, x.h, src, rgb, x.mask); S.prev = prev; S.orig = orig; refresh(all()); fit();
+    document.body.dataset.up = JSON.stringify({sec: Math.round((performance.now() - t) / 1000), w: x.w, h: x.h}); say(`Done: ${x.w} x ${x.h} px. Tap the eye to compare.`);
+  } catch (e) { mine.over = null; draw(); say(/memory|alloc|range/i.test(e.message) ? 'This device ran out of memory. Try a smaller step.' : 'Upscaling failed: ' + e.message, {stay: true}); } finally { setBusy(false); }
+}
+async function runCut(x, y, w, h, fallback, what, preview, use = model) {
+  const bmp = await createImageBitmap(S.src, x, y, w, h), id = ++seq;
+  // If the phone kills this page mid-cut, the flag survives and the next visit starts in light mode.
+  store.set('trying', '1');
+  try { return await new Promise((ok, no) => { waiting.set(id, {ok, no, what, preview}); worker.postMessage({id, bmp, model: use, size: $('light').checked ? 768 : 1024, fallback}, [bmp]); }); }
+  finally { paced(); store.set('trying', null); }
+}
+function setBusy(b) { busy = b; for (const id of ['upb', 'trim', 'specks', 'haze', 'save', 'check', 'orig']) $(id).disabled = b || !S; all$('[data-model]').forEach(x => x.disabled = b || !S); syncUndo(); }
+function failed(e) {
+  if (!$('light').checked && /memory|alloc|range|abort/i.test(e.message)) { $('light').checked = true; store.set('light', '1'); say('This device ran out of memory. Light mode is now on, so please cut again.', {stay: true}); }
+  else say('The cut failed: ' + e.message, {stay: true});
+}
+async function cutAll() {
+  if (!S || busy) return;
+  const mine = S, t = performance.now(); setBusy(true); say('Cutting', {stay: true});
+  try {
+    const old = S.mask.slice();
+    // Show the quick first result at once, then swap in the careful one.
+    const r = await runCut(0, 0, S.w, S.h, true, 'Cutting', p => { if (S !== mine) return; S.mask.set(p); S.tint = null; refresh(all()); document.body.dataset.first = Math.round(performance.now() - t); }); if (S !== mine) return;
+    S.tint = r.tint || null; S.mask.set(r.mask); pushPatch(old, all()); refresh(all()); if (r.used === 'anime' && model === 'general') setModel('anime');
+    const sec = Math.round((performance.now() - t) / 1000); document.body.dataset.cut = JSON.stringify({sec, cover: r.cover, used: r.used});
+    say(r.cover < .01 ? 'No character found. Use Re-cut and drag a box around them.' : `Done in ${sec} s. Something missing? Use Select and tap it.`);
+  } catch (e) { failed(e); } finally { setBusy(false); }
+}
+async function recut(b) {
+  if (busy) return; if (b.w < 16 || b.h < 16) return say('Drag a bigger box.');
+  const mine = S; setBusy(true); say('Re-cutting this area', {stay: true});
+  try {
+    const r = await runCut(b.x, b.y, b.w, b.h, false, 'Re-cutting this area', null, model === 'auto' ? 'general' : model); if (S !== mine) return;
+    if (r.cover < .005) return say('Nothing found in that box, so it was left alone.');
+    const old = S.mask.slice(), only = $('only').checked; if (only) S.mask.fill(0);
+    for (let y = 0; y < b.h; y++) S.mask.set(r.mask.subarray(y * b.w, (y + 1) * b.w), (b.y + y) * S.w + b.x);
+    pushPatch(old, only ? all() : b); refresh(only ? all() : b); say('Area re-cut. Undo if it got worse.');
+  } catch (e) { failed(e); } finally { setBusy(false); }
+}
+
+/* ---------- loading ---------- */
+function setPicture(w, h, src, rgb, mask) {
+  const cut = new OffscreenCanvas(w, h), marks = new OffscreenCanvas(w, h);
+  picId++; S = {w, h, src, orig: src, rgb, mask, cut, cg: cut.getContext('2d'), marks, mg: marks.getContext('2d')};
+  undo = []; redo = []; boxes = []; $('dims').textContent = `${w} x ${h} px.`;
+}
+async function load(blob, name) {
+  if (busy) return; let bmp;
+  try { bmp = await createImageBitmap(blob); } catch { return say('This file is not a picture this browser can read.', {stay: true}); }
+  let w = bmp.width, h = bmp.height; const k = Math.min(1, Math.sqrt(16.7e6 / (w * h))), shrunk = k < 1;
+  if (shrunk) { w = Math.floor(w * k); h = Math.floor(h * k); }
+  const mk = () => new OffscreenCanvas(w, h), src = mk(), sg = src.getContext('2d', {willReadFrequently: true}); sg.imageSmoothingQuality = 'high'; sg.drawImage(bmp, 0, 0, w, h); bmp.close();
+  const rgb = sg.getImageData(0, 0, w, h).data, mask = new Uint8Array(w * h);
+  let clear = false; for (let i = 0; i < mask.length; i++) { mask[i] = rgb[i * 4 + 3]; if (mask[i] < 250) clear = true; }
+  setPicture(w, h, src, rgb, mask); $('empty').hidden = true; if (shrunk) $('dims').textContent += ' It was shrunk so phones can handle it.';
+  if (name) $('name').value = name.replace(/\.\w+$/, '').replace(/[\s_]+/g, '_').replace(/_?render$/i, '') + '_Render';
+  refresh(all()); fit(); setBusy(false);
+  if (clear) say('This picture is already transparent, so it was not cut.'); else await cutAll();
+}
+
+/* ---------- picture data ---------- */
+const all = () => ({x: 0, y: 0, w: S.w, h: S.h});
+const clip = r => { const x = Math.max(0, Math.floor(r.x)), y = Math.max(0, Math.floor(r.y)); return {x, y, w: Math.min(S.w, Math.ceil(r.x + r.w)) - x, h: Math.min(S.h, Math.ceil(r.y + r.h)) - y}; };
+const edgeR = () => Math.min(6, Math.max(2, Math.round(Math.max(S.w, S.h) / 700)));
+
+// Rebuild the visible cutout inside r. Edge pixels borrow color from the solid character next to them, so no halo of old background.
+function refresh(r0) {
+  const pad = edgeR(), r = clip({x: r0.x - pad, y: r0.y - pad, w: r0.w + 2 * pad, h: r0.h + 2 * pad});
+  if (r.w <= 0 || r.h <= 0) return;
+  const {w: W, h: H, rgb, mask} = S, out = new ImageData(r.w, r.h), o = out.data, halo = $('halo').checked, half = $('half').checked;
+  const mk = half ? new ImageData(r.w, r.h) : null;
+  for (let y = 0, j = 0; y < r.h; y++) for (let x = 0; x < r.w; x++, j += 4) {
+    const px = r.x + x, py = r.y + y, i = py * W + px, a = mask[i], k = i * 4;
+    if (!a) continue;
+    let R = rgb[k], G = rgb[k + 1], B = rgb[k + 2];
+    if (halo && S.tint && S.tint[k + 3]) { R = S.tint[k]; G = S.tint[k + 1]; B = S.tint[k + 2]; }
+    else if (halo && a < 250) {
+      let n = 0, sr = 0, sg = 0, sb = 0;
+      for (let v = Math.max(0, py - pad); v <= Math.min(H - 1, py + pad); v++) for (let u = Math.max(0, px - pad); u <= Math.min(W - 1, px + pad); u++) {
+        const q = v * W + u; if (mask[q] < 250) continue;
+        const c = 1 / (1 + (u - px) ** 2 + (v - py) ** 2); n += c; sr += rgb[q * 4] * c; sg += rgb[q * 4 + 1] * c; sb += rgb[q * 4 + 2] * c;
+      }
+      if (n) { R = sr / n; G = sg / n; B = sb / n; }
+    }
+    o[j] = R; o[j + 1] = G; o[j + 2] = B; o[j + 3] = a;
+    if (mk && a > 8 && a < 247) { mk.data[j] = 255; mk.data[j + 1] = 30; mk.data[j + 2] = 30; mk.data[j + 3] = 255; }
+  }
+  S.cg.putImageData(out, r.x, r.y); if (mk) S.mg.putImageData(mk, r.x, r.y);
+  draw();
+}
+
+function pushPatch(old, r0) {
+  const r = clip(r0); if (r.w <= 0 || r.h <= 0) return;
+  const d = new Uint8Array(r.w * r.h); let changed = false;
+  for (let y = 0; y < r.h; y++) { const q = (r.y + y) * S.w + r.x; d.set(old.subarray(q, q + r.w), y * r.w); if (!changed) for (let x = 0; x < r.w; x++) if (old[q + x] !== S.mask[q + x]) { changed = true; break; } }
+  if (!changed) return;
+  undo.push({r, d}); redo = [];
+  let bytes = 0; for (let i = undo.length - 1; i >= 0; i--) { bytes += undo[i].d.length; if (bytes > 300e6 && i < undo.length - 1) { undo.splice(0, i + 1); break; } }
+  syncUndo();
+}
+function swap(from, to) {
+  if (busy || drag) return;
+  const p = from.pop(); if (!p) return;
+  const cur = new Uint8Array(p.d.length), {r} = p;
+  for (let y = 0; y < r.h; y++) { const q = (r.y + y) * S.w + r.x; cur.set(S.mask.subarray(q, q + r.w), y * r.w); S.mask.set(p.d.subarray(y * r.w, (y + 1) * r.w), q); }
+  to.push({r, d: cur}); refresh(r); syncUndo();
+}
+function syncUndo() { $('undo').disabled = !undo.length; $('redo').disabled = !redo.length; }
+function edit(fn) { if (!S || busy) return; const old = S.mask.slice(); const n = fn(old); pushPatch(old, all()); refresh(all()); return n; }
+
+function trim() {
+  edit(old => { const {w: W, h: H, mask: m} = S;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = y * W + x; if (!old[i]) continue;
+      // The picture's own border is not an edge of the character, so it is left alone.
+      m[i] = Math.min(old[i], x ? old[i - 1] : 255, x < W - 1 ? old[i + 1] : 255, y ? old[i - W] : 255, y < H - 1 ? old[i + W] : 255); } });
+}
+// Pushes half-cut areas to fully gone or fully kept, leaving a thin soft edge.
+function haze() { edit(old => { const m = S.mask; for (let i = 0; i < m.length; i++) m[i] = Math.max(0, Math.min(255, (old[i] - 128) * 3 + 128)); }); say('Haze cleared. Use Keep if part of the character went with it.'); }
+function specks() {
+  const n = edit(old => { const {w: W, h: H, mask: m} = S, lab = new Int32Array(m.length), st = new Int32Array(m.length), size = [0];
+    for (let s = 0; s < m.length; s++) { if (m[s] < 20 || lab[s]) continue;
+      const id = size.length; let top = 0, c = 0; st[top++] = s; lab[s] = id;
+      while (top) { const i = st[--top], x = i % W; c++;
+        for (const q of [x ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W]) if (q >= 0 && q < W * H && !lab[q] && m[q] >= 20) { lab[q] = id; st[top++] = q; } }
+      size.push(c); }
+    const min = size.reduce((a, b) => Math.max(a, b), 0) * .004; let gone = 0;
+    for (let i = 1; i < size.length; i++) if (size[i] < min) gone++;
+    for (let i = 0; i < m.length; i++) if (m[i] && (!lab[i] || size[lab[i]] < min)) m[i] = 0;
+    return gone; });
+  if (n !== undefined) say(n ? `Removed ${n} loose ${n === 1 ? 'speck' : 'specks'}.` : 'No loose specks found.');
+}
+function wand(px, py) {
+  const {w: W, h: H, rgb, mask: m} = S; if (px < 0 || py < 0 || px >= W || py >= H) return;
+  const s = py * W + px; if (!m[s]) return say('That spot is already empty.');
+  const T = +$('tol').value, c = [rgb[s * 4], rgb[s * 4 + 1], rgb[s * 4 + 2]], seen = new Uint8Array(m.length), st = [s]; seen[s] = 1;
+  edit(() => { while (st.length) { const i = st.pop(), x = i % W; m[i] = 0;
+    for (const q of [x ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W]) if (q >= 0 && q < W * H && !seen[q] && m[q]) {
+      seen[q] = 1; if (Math.max(Math.abs(rgb[q * 4] - c[0]), Math.abs(rgb[q * 4 + 1] - c[1]), Math.abs(rgb[q * 4 + 2] - c[2])) <= T) st.push(q); } } });
+}
+function dab(ax, ay, bx, by) {
+  const R = brush() / 2, {w: W, mask: m} = S, r = clip({x: Math.min(ax, bx) - R - 1, y: Math.min(ay, by) - R - 1, w: Math.abs(ax - bx) + 2 * R + 2, h: Math.abs(ay - by) + 2 * R + 2});
+  if (r.w <= 0 || r.h <= 0) return;
+  const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy || 1, keep = tool === 'keep';
+  for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) {
+    const X = x + .5, Y = y + .5, t = Math.max(0, Math.min(1, ((X - ax) * dx + (Y - ay) * dy) / L)), d = Math.hypot(X - ax - t * dx, Y - ay - t * dy);
+    const c = Math.max(0, Math.min(1, R - d + .5)); if (!c) continue;
+    const i = y * W + x; m[i] = keep ? Math.max(m[i], c * S.rgb[i * 4 + 3]) : Math.min(m[i], 255 * (1 - c));
+  }
+  const a = drag.area; if (!a) drag.area = {...r}; else { const x2 = Math.max(a.x + a.w, r.x + r.w), y2 = Math.max(a.y + a.h, r.y + r.h); a.x = Math.min(a.x, r.x); a.y = Math.min(a.y, r.y); a.w = x2 - a.x; a.h = y2 - a.y; }
+  refresh(r);
+}
+
+/* ---------- drawing ---------- */
+const checker = (() => { const c = new OffscreenCanvas(20, 20), g = c.getContext('2d'); g.fillStyle = '#d6d6d6'; g.fillRect(0, 0, 20, 20); g.fillStyle = '#fff'; g.fillRect(0, 0, 10, 10); g.fillRect(10, 10, 10, 10); return vg.createPattern(c, 'repeat'); })();
+const brush = () => $('size').value / cam.z; // same size under the finger at any zoom
+let queued = false;
+function draw() { if (!queued) { queued = true; requestAnimationFrame(paint); } }
+function scene(X, Y, z) {
+  const b = BGS[bgi]; vg.fillStyle = b === 'check' ? checker : b; vg.fillRect(X, Y, S.w * z, S.h * z);
+  vg.save(); vg.translate(X, Y); vg.scale(z, z); vg.imageSmoothingEnabled = z < 4; vg.imageSmoothingQuality = 'high';
+  showOrig ? vg.drawImage(S.orig, 0, 0, S.w, S.h) : vg.drawImage(S.cut, 0, 0); if (S.over && !showOrig) vg.drawImage(S.over, 0, 0, S.w, S.h); // finished tiles, shown as they arrive if ($('half').checked && !showOrig) vg.drawImage(S.marks, 0, 0);
+  const line = (fn, col = '#fff') => { for (const [w, c] of [[4, '#000'], [2, col]]) { vg.lineWidth = w * devicePixelRatio / z; vg.strokeStyle = c; vg.beginPath(); fn(); vg.stroke(); } };
+  boxes.forEach((b, i) => line(() => vg.rect(b.x, b.y, b.w, b.h), i === hot ? '#fff' : '#ffb347'));
+  if (drag?.kind === 'box') { const b = boxOf(drag); line(() => vg.rect(b.x, b.y, b.w, b.h), '#7fe0cf'); }
+  if (mouse && (tool === 'erase' || tool === 'keep')) line(() => vg.arc(mouse.x, mouse.y, brush() / 2, 0, 7), tool === 'keep' ? '#7fe0cf' : '#fff');
+  vg.restore();
+}
+function paint() {
+  queued = false; const d = devicePixelRatio, cw = Math.round(stage.clientWidth * d), ch = Math.round(stage.clientHeight * d);
+  if (view.width !== cw || view.height !== ch) { view.width = cw; view.height = ch; }
+  vg.clearRect(0, 0, cw, ch); if (!S) return; scene(cam.x * d, cam.y * d, cam.z * d);
+  // Magnifier in the far corner, so a finger never hides the spot being painted.
+  if (drag?.kind === 'brush' && drag.touch && mouse) {
+    const L = 124 * d, m = 10 * d, left = mouse.x * cam.z + cam.x > stage.clientWidth / 2, X = left ? m : cw - L - m, z = cam.z * d * 1.7;
+    vg.save(); vg.beginPath(); vg.roundRect(X, m, L, L, 14 * d); vg.fillStyle = '#26292a'; vg.fill(); vg.lineWidth = 4 * d; vg.strokeStyle = '#fff'; vg.stroke(); vg.clip(); scene(X + L / 2 - mouse.x * z, m + L / 2 - mouse.y * z, z); vg.restore();
+  }
+}
+function fit() { if (!S) return; const W = stage.clientWidth, H = stage.clientHeight; cam.z = Math.min((W - 20) / S.w, (H - 20) / S.h, 3); cam.x = (W - S.w * cam.z) / 2; cam.y = (H - S.h * cam.z) / 2; draw(); }
+function focusOn(b) { const W = stage.clientWidth, H = stage.clientHeight; cam.z = Math.min(W / b.w / 1.6, H / b.h / 1.6, 8); cam.x = W / 2 - (b.x + b.w / 2) * cam.z; cam.y = H / 2 - (b.y + b.h / 2) * cam.z; draw(); }
+const at = e => { const r = view.getBoundingClientRect(); return {x: (e.clientX - r.left - cam.x) / cam.z, y: (e.clientY - r.top - cam.y) / cam.z}; };
+const boxOf = d => clip({x: Math.min(d.a.x, d.b.x), y: Math.min(d.a.y, d.b.y), w: Math.abs(d.a.x - d.b.x), h: Math.abs(d.a.y - d.b.y)});
+
+/* ---------- touch and mouse ---------- */
+const fingers = new Map(); let pinch = null;
+const pair = () => { const [a, b] = [...fingers.values()], r = view.getBoundingClientRect(); return {x: (a.x + b.x) / 2 - r.left, y: (a.y + b.y) / 2 - r.top, d: Math.hypot(a.x - b.x, a.y - b.y) || 1}; };
+view.addEventListener('pointerdown', e => {
+  if (!S) return; view.setPointerCapture(e.pointerId); fingers.set(e.pointerId, {x: e.clientX, y: e.clientY});
+  if (fingers.size === 2) {
+    // A second finger means zoom: take back whatever the first finger just started.
+    if (drag?.kind === 'brush') { S.mask.set(drag.old); if (drag.area) refresh(drag.area); }
+    drag = null; mouse = null; const p = pair(); pinch = {...p, cam: {...cam}}; return draw();
+  }
+  if (fingers.size > 2 || pinch) return;
+  const p = at(e), touch = e.pointerType !== 'mouse'; mouse = p;
+  if (tool === 'pan' || e.button === 1) drag = {kind: 'pan', sx: e.clientX - cam.x, sy: e.clientY - cam.y};
+  else if (busy || e.button) return;
+  else if (tool === 'recut') drag = {kind: 'box', a: p, b: p};
+  else if (tool === 'wand' || tool === 'pick') drag = {kind: 'tap', p};
+  else { drag = {kind: 'brush', last: p, old: S.mask.slice(), touch}; dab(p.x, p.y, p.x, p.y); }
+});
+view.addEventListener('pointermove', e => {
+  if (!S) return; if (fingers.has(e.pointerId)) fingers.set(e.pointerId, {x: e.clientX, y: e.clientY});
+  if (pinch) { if (fingers.size < 2) return; const p = pair(), c = pinch.cam, z = Math.max(.02, Math.min(32, c.z * p.d / pinch.d)); cam = {z, x: p.x - (pinch.x - c.x) / c.z * z, y: p.y - (pinch.y - c.y) / c.z * z}; return draw(); }
+  mouse = at(e);
+  if (drag?.kind === 'pan') { cam.x = e.clientX - drag.sx; cam.y = e.clientY - drag.sy; }
+  else if (drag?.kind === 'box') drag.b = mouse;
+  else if (drag?.kind === 'brush') { dab(drag.last.x, drag.last.y, mouse.x, mouse.y); drag.last = mouse; }
+  draw();
+});
+const end = e => {
+  fingers.delete(e.pointerId); if (pinch) { if (!fingers.size) pinch = null; return; }
+  const d = drag; drag = null; if (e.pointerType !== 'mouse') mouse = null;
+  if (d?.kind === 'brush' && d.area) pushPatch(d.old, d.area); if (e.type === 'pointerup') { if (d?.kind === 'box') recut(boxOf(d)); if (d?.kind === 'tap' && tool === 'wand') wand(Math.floor(d.p.x), Math.floor(d.p.y)); else if (d?.kind === 'tap' && d.p.x >= 0 && d.p.y >= 0 && d.p.x < S.w && d.p.y < S.h) pick(d.p.x, d.p.y); } draw();
+};
+view.addEventListener('pointerup', end); view.addEventListener('pointercancel', end);
+view.addEventListener('pointerleave', () => { if (!drag) { mouse = null; draw(); } });
+view.addEventListener('wheel', e => { e.preventDefault(); if (!S) return; const p = at(e), z = Math.max(.02, Math.min(32, cam.z * Math.exp(-e.deltaY * .0015))); cam.x += p.x * (cam.z - z); cam.y += p.y * (cam.z - z); cam.z = z; draw(); }, {passive: false});
+
+/* ---------- controls ---------- */
+const HELP = {pick: 'Tap a part to add it. Tap a kept part to remove it.', erase: '', keep: '', wand: 'Tap a leftover patch to erase that color.', recut: 'Drag a box to cut it up close.', pan: 'Drag to move. Two fingers zoom with any tool.'};
+function setTool(t) { tool = t; all$('[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === t)); $('help').textContent = HELP[t]; $('help').hidden = !HELP[t]; $('sizeRow').hidden = t !== 'erase' && t !== 'keep'; $('tolRow').hidden = t !== 'wand'; $('onlyRow').hidden = t !== 'recut'; draw(); }
+function setModel(m) { model = m; all$('[data-model]').forEach(b => b.setAttribute('aria-pressed', b.dataset.model === m)); }
+all$('[data-tool]').forEach(b => b.onclick = () => { setTool(b.dataset.tool); if (tool === 'pick' && S && !busy && S.studied !== picId) pick(); });
+all$('[data-model]').forEach(b => b.onclick = () => { setModel(b.dataset.model); $('sheet').close(); cutAll(); });
+all$('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
+all$('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d) d.close(); }));
+$('more').onclick = () => $('sheet').showModal();
+$('upb').onclick = () => { all$('[data-f]').forEach(b => { const f = +b.dataset.f, big = S.w * S.h * f * f > 16.7e6; b.disabled = big; b.lastElementChild.textContent = big ? 'Too large for a phone' : `${S.w * f} x ${S.h * f} px`; }); $('unup').hidden = !S.prev; $('ups').showModal(); };
+all$('[data-f]').forEach(b => b.onclick = () => { $('ups').close(); upscale(+b.dataset.f); });
+all$('[data-kind]').forEach(b => b.onclick = () => { kind = b.dataset.kind; all$('[data-kind]').forEach(x => x.setAttribute('aria-pressed', x === b)); });
+$('unup').onclick = () => { const p = S.prev, o = S.orig; $('ups').close(); setPicture(p.w, p.h, p.src, p.rgb, p.mask); S.orig = o; S.tint = p.tint; refresh(all()); fit(); syncUndo(); say(`Back to ${p.w} x ${p.h} px.`); };
+$('undo').onclick = () => swap(undo, redo); $('redo').onclick = () => swap(redo, undo);
+for (const [id, fn] of [['trim', trim], ['specks', specks], ['haze', haze]]) $(id).onclick = () => { $('sheet').close(); fn(); };
+const showBg = () => $('bgb').style.setProperty('--c', BGS[bgi] === 'check' ? 'repeating-conic-gradient(#999 0 25%,#fff 0 50%) 0 0/12px 12px' : BGS[bgi]);
+$('bgb').onclick = () => { bgi = (bgi + 1) % BGS.length; showBg(); draw(); };
+$('orig').onclick = () => { showOrig = !showOrig; $('orig').setAttribute('aria-pressed', showOrig); draw(); };
+$('size').oninput = () => { mouse = null; draw(); };
+$('halo').onchange = () => S && refresh(all()); $('half').onchange = () => { if (!S) return; S.mg.clearRect(0, 0, S.w, S.h); refresh(all()); };
+$('light').onchange = () => store.set('light', $('light').checked ? '1' : null);
+$('open').onclick = $('open2').onclick = () => $('file').click();
+$('file').onchange = e => { const f = e.target.files[0]; if (f) load(f, f.name); e.target.value = ''; };
+addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) load(f, f.name); });
+addEventListener('paste', e => { const f = [...e.clipboardData.files].find(f => f.type.startsWith('image/')); if (f) { e.preventDefault(); load(f); } });
+addEventListener('keydown', e => { if (e.target.matches('textarea,#name') || document.querySelector('dialog[open]')) return; const k = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); e.shiftKey ? swap(redo, undo) : swap(undo, redo); } else if (!e.ctrlKey && !e.metaKey) { const t = {e: 'erase', k: 'keep', w: 'wand', r: 'recut', v: 'pan', s: 'pick'}[k]; if (t) setTool(t); else if (k === '0') fit(); } });
+let was = 0; new ResizeObserver(() => { const w = stage.clientWidth; w !== was && !drag ? fit() : draw(); was = w; }).observe(stage);
+
+/* ---------- saving ---------- */
+async function png() {
+  let c = S.cut;
+  if ($('crop').checked) {
+    let x0 = S.w, y0 = S.h, x1 = -1, y1 = -1;
+    for (let y = 0, i = 0; y < S.h; y++) for (let x = 0; x < S.w; x++, i++) if (S.mask[i] > 8) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; y1 = y; }
+    if (x1 >= 0) { c = new OffscreenCanvas(x1 - x0 + 1, y1 - y0 + 1); c.getContext('2d').drawImage(S.cut, -x0, -y0); }
+  }
+  // Fandom refuses files that are too heavy, so step the size down until it fits.
+  const pack = k => { if (k === 1) return c.convertToBlob({type: 'image/png'}); const o = new OffscreenCanvas(Math.round(c.width * k), Math.round(c.height * k)), g = o.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(c, 0, 0, o.width, o.height); return o.convertToBlob({type: 'image/png'}); };
+  const cap = $('cap').checked; let k = cap ? Math.min(1, 5000 / Math.max(c.width, c.height)) : 1, b = await pack(k);
+  for (let i = 0; cap && b.size > 8e6 && i < 6; i++) { k *= Math.min(.95, Math.sqrt(7.8e6 / b.size)); b = await pack(k); }
+  b.note = `${Math.round(c.width * k)} x ${Math.round(c.height * k)} px, ${b.size < 1e6 ? Math.round(b.size / 1e3) + ' KB' : (b.size / 1e6).toFixed(1) + ' MB'}`; return b;
+}
+let shotUrl;
+$('save').onclick = async () => {
+  const data = await png(), filename = ($('name').value.trim().replace(/[\\/:*?"<>|#[\]{}]+/g, '').replace(/\s+/g, '_').replace(/\.png$/i, '') || 'Render') + '.png';
+  if (downloads) { try { await downloads.save({filename, data}); return say(`Saved ${filename}, ${data.note}`); } catch {} }
+  URL.revokeObjectURL(shotUrl); shotUrl = URL.createObjectURL(data);
+  const a = document.createElement('a'); a.href = shotUrl; a.download = filename; a.click(); say(`Saved ${filename}, ${data.note}`);
+  $('shot').src = shotUrl; await $('shot').decode().catch(() => {}); $('saved').showModal();
+};
+
+/* ---------- optional AI check, on the viewer's own Claude ---------- */
+function small(c, fill) {
+  const k = Math.min(1, 1400 / Math.max(S.w, S.h)), o = new OffscreenCanvas(Math.max(1, Math.round(S.w * k)), Math.max(1, Math.round(S.h * k))), g = o.getContext('2d');
+  g.imageSmoothingQuality = 'high'; g.fillStyle = fill; g.fillRect(0, 0, o.width, o.height); g.drawImage(c, 0, 0, o.width, o.height); return o.convertToBlob({type: 'image/jpeg', quality: .9});
+}
+$('check').onclick = async () => {
+  const mine = S; $('sheet').close(); setBusy(true); boxes = []; hot = -1; say('Claude is comparing it with the original', {stay: true});
+  try {
+    const x = await sample.json(`You check character cutouts for a wiki. The first image is the original. The second is the cutout on flat magenta, where magenta means transparent. The person asked for: "${$('ask').value.trim() || 'Standard render: only the character, no background'}". Compare them. Look at gaps between arm and torso, fingers, legs, hair, cape and weapon. Kinds: "leftover" is background that should be gone, "missing" is part of the character wrongly removed, "source" is a fault in the original such as cut-off feet, blur or text over the character. Report only faults you can really see, most serious first, at most 8. An empty list is a fine answer. Reply with only this JSON: {"summary":"one short plain sentence","issues":[{"kind":"leftover|missing|source","note":"under 12 words","box":[left,top,right,bottom]}]} with box values from 0 to 1000 of the image width and height.`,
+      {images: [await small(S.orig, '#fff'), await small(S.cut, '#ff00e6')], modelTier: 'default', cache: false});
+    if (S !== mine) return;
+    boxes = (Array.isArray(x?.issues) ? x.issues : []).filter(i => i?.box?.length === 4).map(i => ({...clip({x: i.box[0] / 1000 * S.w, y: i.box[1] / 1000 * S.h, w: (i.box[2] - i.box[0]) / 1000 * S.w, h: (i.box[3] - i.box[1]) / 1000 * S.h}), kind: i.kind, note: i.note})).filter(b => b.w > 0 && b.h > 0);
+    $('sum').textContent = x?.summary || ''; $('issues').replaceChildren(...boxes.map((b, i) => { const t = document.createElement('button'); t.textContent = ({leftover: 'Leftover: ', missing: 'Missing: ', source: 'Original picture: '}[b.kind] || '') + b.note;
+      t.onclick = () => { hot = i; $('report').close(); focusOn(b); if (b.kind !== 'source') setTool(b.kind === 'missing' ? 'keep' : 'erase'); }; return t; }));
+    say(''); $('report').showModal(); draw();
+  } catch (e) { say(e?.code === 'rate_limited' ? 'Your Claude limit is reached for now. Try the check later.' : 'The AI check did not run. ' + (e?.message || ''), {stay: true}); if (e?.code === 'not_granted') $('ai').hidden = true; }
+  finally { setBusy(false); }
+};
+
+/* ---------- start ---------- */
+$('light').checked = store.get('light') === '1';
+if (store.get('trying')) { store.set('trying', null); store.set('light', '1'); $('light').checked = true; say('The last cut did not finish, so light mode is on. You can turn it off under More.', {stay: true}); }
+setModel('auto'); setTool('erase'); showBg(); document.body.dataset.ready = '1';
+globalThis.claude?.use?.('downloads').then(d => downloads = d, () => {});
+globalThis.claude?.use?.('sample').then(async s => { if (s && (await s.limits()).images) { sample = s; $('ai').hidden = false; } }).catch(() => {});

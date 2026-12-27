@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Render Helper</title>
+<meta name="claude:search" content="A background remover for character images, made for wiki renders. Open a picture, it cuts the character out on your own device, then you fix edges by touch or mouse and save a transparent PNG at full size. It can also upscale and clean low-quality images. Dark navy and blue look matching the VS Battles forum, with tools along the bottom. Also known as a render maker, cutout tool or remove-background app.">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png"><meta name="theme-color" content="#272645">
+<link rel="stylesheet" crossorigin href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600;700;800&display=swap"><link rel="stylesheet" href="style.css"></head>
+<body>
+<header>
+  <button id="open">Open</button><span class="grow"></span>
+  <button id="undo" disabled aria-label="Undo"><svg viewBox="0 0 24 24"><path d="M9 6 4 11l5 5M4 11h10a5 5 0 0 1 0 10h-3"/></svg></button>
+  <button id="redo" disabled aria-label="Redo"><svg viewBox="0 0 24 24"><path d="m15 6 5 5-5 5m5-5H10a5 5 0 0 0 0 10h3"/></svg></button>
+  <button id="bgb" aria-label="Change preview background"><i></i></button>
+  <button id="orig" class="ico" disabled aria-label="Compare with the original"><svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/></svg></button>
+  <button id="more" class="ico" aria-label="More tools"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+  <button id="save" class="primary" disabled>Save</button>
+  <input type="file" id="file" accept="image/*" hidden>
+</header>
+<main id="stage"><canvas id="view" aria-label="Image editor"></canvas>
+  <div id="empty">
+    <svg viewBox="0 0 360 300" role="img" aria-label="A caped traveler, half on a scene and half cut out">
+      <defs><clipPath id="l"><path d="M0 0H180V300H0z"/></clipPath><clipPath id="r"><path d="M180 0H360V300H180z"/></clipPath><pattern id="p" width="24" height="24" patternUnits="userSpaceOnUse"><path fill="#fff" d="M0 0h24v24H0z"/><path fill="#d3d6d5" d="M0 0h12v12H0zM12 12h12v12H12z"/></pattern></defs>
+      <g clip-path="url(#l)"><path fill="#2f2c63" d="M0 0h360v300H0z"/><circle cx="92" cy="92" r="42" fill="#59a0ce"/><path fill="#423f8c" d="m0 190 60-60 55 50 50-36 60 60v100H0z"/><path fill="#1b192f" d="M0 236q90-40 200-6v70H0z"/></g>
+      <path clip-path="url(#r)" fill="url(#p)" d="M180 0h180v300H180z"/>
+      <path fill="#0868b2" d="M180 104c-46 6-66 80-78 176 26 12 50 2 66 8 30-10 62 8 92-8-10-94-32-170-80-176z"/><path fill="#064a80" d="M180 112c14 52 20 116 14 172l-26 2c-8-60-4-120 12-174z"/>
+      <path fill="#f0c9a4" d="M154 72h52v26q-26 26-52 0z"/><path fill="#33262e" d="M146 84c-4-40 16-54 38-54 24 0 36 20 30 56-8-6-12-14-14-22-14 8-34 8-44 2-2 8-4 14-10 18z"/><path fill="#33262e" d="M168 84h6v7h-6zM190 84h6v7h-6z"/><path fill="#e8543f" d="M142 100q38 24 78 0l6 18q-44 24-90 0z"/><path fill="#e8543f" d="m216 110 44 18-10 10 16 14-54-22z"/>
+      <path fill="#6b4a35" d="M106 60h7v232h-7z"/><path fill="#ffd45c" d="m109 26 14 20-14 20-14-20z"/>
+      <path stroke="#fff" stroke-width="3" stroke-dasharray="9 7" d="M180 0v30M180 288v12"/>
+    </svg>
+    <h1>Make a render</h1><p>Cut out, clean up and upscale. It all runs on your device.</p>
+    <button id="open2" class="primary">Choose a picture</button>
+    <p class="tip">From the wiki: open the full-size image, save it to your phone, then choose it here.</p>
+  </div>
+  <div id="status" role="status" hidden><span></span><progress hidden max="1"></progress></div>
+</main>
+<footer>
+  <div id="opts">
+    <label id="sizeRow">Brush <input type="range" id="size" min="6" max="120" value="32"></label>
+    <label id="tolRow" hidden>Color match <input type="range" id="tol" min="2" max="120" value="28"></label>
+    <label id="onlyRow" class="tick" hidden><input type="checkbox" id="only"> Keep only this box</label>
+    <p id="help"></p>
+  </div>
+  <nav aria-label="Tools">
+    <button data-tool="pick">Select</button><button data-tool="erase">Erase</button><button data-tool="keep">Keep</button><button data-tool="wand">Color</button><button data-tool="recut">Re-cut</button><button id="upb" class="up" disabled>Upscale</button>
+  </nav>
+</footer>
+<dialog id="sheet"><button class="x" data-close>Done</button>
+  <h2>Clean up</h2><div class="grid"><button id="haze">Clear haze</button><button id="specks">Remove specks</button><button id="trim">Trim edge 1 px</button></div>
+  <label class="tick"><input type="checkbox" id="halo" checked> Remove old background color from edges</label>
+  <label class="tick"><input type="checkbox" id="half"> Mark half-cut pixels in red</label>
+  <h2>Cut again</h2><div class="grid"><button data-model="auto">Smart</button><button data-model="general">Character only</button><button data-model="anime">Anime character</button></div><p>Smart keeps weapons, wings and glow when the background is simple.</p>
+  <label class="tick"><input type="checkbox" id="light"> Light mode: less memory, rougher cuts</label>
+  <div id="ai" hidden><h2>AI check</h2><label>What was asked for<textarea id="ask" rows="2" placeholder="Standard render, keep the halo"></textarea></label><button id="check">Check with Claude</button><p>Sends this picture to Claude and uses your own Claude limits.</p></div>
+  <h2>File</h2><label>File name<input id="name" value="Character_Render"></label><label class="tick"><input type="checkbox" id="crop"> Crop empty space</label><label class="tick"><input type="checkbox" id="cap" checked> Keep it uploadable to Fandom (under 8 MB and 5000 px)</label><p id="dims"></p>
+</dialog>
+<dialog id="ups"><button class="x" data-close>Done</button><h2>Upscale</h2>
+  <div class="grid two"><button data-kind="art" aria-pressed="true">Drawn art</button><button data-kind="real" aria-pressed="false">Game or film</button></div>
+  <div class="steps"><button data-f="1"><b>Clean, same size</b><span></span></button><button data-f="2"><b>2x larger</b><span></span></button><button data-f="4"><b>4x larger</b><span></span></button></div>
+  <button id="unup" hidden>Go back to before upscaling</button>
+  <p>Colors are locked to the original. Fine detail such as eyes and small text is estimated, so compare with the eye button. Uses no tokens.</p></dialog>
+<dialog id="report"><button class="x" data-close>Done</button><h2>AI check</h2><p id="sum"></p><div id="issues"></div></dialog>
+<dialog id="saved"><button class="x" data-close>Done</button><h2>Save the picture</h2><p>Touch and hold the picture, then save it to your phone. On a computer, right-click it.</p><img id="shot" alt="Your finished cutout"></dialog>
+<script src="setup.js"></script><script type="module" src="app.js"></script></body></html>
