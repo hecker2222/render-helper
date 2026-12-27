@@ -56,9 +56,9 @@ function shapeOf(ids) {
 /* ---------- SAM 3 (test): tap to take, tap a wrong part to take it away ---------- */
 let sam = null, samOn = false, samPic = 0, samSeq = 0; const samWait = new Map();
 function samSend(msg, move) {
-  if (!sam) { sam = new Worker(new URL('sam3.js?v=2', import.meta.url), {type: 'module'});
+  if (!sam) { sam = new Worker(new URL('sam3.js?v=3', import.meta.url), {type: 'module'});
     sam.onerror = e => { for (const w of samWait.values()) w.no(new Error(e.message || 'it could not start')); samWait.clear(); sam = null; samPic = 0; };
-    sam.onmessage = ({data}) => { const w = samWait.get(data.id); if (!w) return; if (data.got) return say(`Downloading SAM 3, ${Math.round(data.of / 1e6)} MB, first time only`, {stay: true, part: data.got / data.of}); if (data.info) { document.body.dataset.sam = JSON.stringify(data.info); return say('Starting SAM 3 on the graphics card', {stay: true}); } if (data.stage) return say('SAM 3 is studying the picture, once per picture', {stay: true}); samWait.delete(data.id); data.error ? w.no(new Error(data.error)) : w.ok(data); }; }
+    sam.onmessage = ({data}) => { const w = samWait.get(data.id); if (!w) return; if (data.got) return say(`Downloading SAM 3, ${Math.round(data.of / 1e6)} MB, first time only`, {stay: true, part: data.got / data.of}); if (data.info) { document.body.dataset.sam = JSON.stringify(data.info); return say('Starting SAM 3 on the graphics card', {stay: true}); } if (data.stage) return say('SAM 3 is studying the picture. The first time can take a minute', {stay: true}); samWait.delete(data.id); data.error ? w.no(new Error(data.error)) : w.ok(data); }; }
   return new Promise((ok, no) => { const id = ++samSeq; samWait.set(id, {ok, no}); sam.postMessage({id, ...msg}, move); });
 }
 async function samStudy() { if (samPic === picId) return; const key = picId, bmp = await createImageBitmap(S.src); await samSend({key, bmp}, [bmp]); samPic = key; }
@@ -66,7 +66,7 @@ function samFail(e) { samOn = false; $('sam').checked = false; say('SAM 3 stoppe
 $('sam').onchange = async () => { samOn = $('sam').checked; if (rope?.sam) dropRope(); if (!samOn) return say('Taps use the normal model again.'); if (!navigator.gpu) return samFail(new Error('this browser cannot use the graphics card. Try the newest Chrome or Edge on a PC.'));
   if (busy) return; setBusy(true); say('Getting SAM 3 ready', {stay: true}); const t = performance.now(); try { if (S) await samStudy(); else await samSend({}); document.body.dataset.samReady = Math.round(performance.now() - t); setTool('pick'); say('SAM 3 is ready. Tap what you want.'); } catch (e) { samFail(e); } finally { setBusy(false); } };
 async function tapSam(x, y) {
-  if (busy) return; const mine = S, t = performance.now(), i = Math.floor(y) * S.w + Math.floor(x), old = rope?.sam ? rope.list : [], P = [x / S.w, y / S.h]; let list;
+  if (busy) return say('Still working, tap again in a moment.', {stay: true}); const mine = S, t = performance.now(), i = Math.floor(y) * S.w + Math.floor(x), old = rope?.sam ? rope.list : [], P = [x / S.w, y / S.h]; let list;
   const hit = rope?.mask?.[i] > 128 && old.findIndex(o => o.p[Math.floor(P[1] * o.h) * o.w + Math.floor(P[0] * o.w)] > .5); navigator.vibrate?.(12);
   if (hit !== false && hit >= 0) list = old.map((o, k) => k === hit ? {pts: [...o.pts, [...P, 0]], big: o.big} : o); else list = [...old, {pts: [[...P, 1]], big: !part}];
   setBusy(true); try { await samStudy(); if (S !== mine) return;

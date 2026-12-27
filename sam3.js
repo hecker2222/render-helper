@@ -42,7 +42,7 @@ async function ask(points, big, others) {
     const inN = o.pts.some(([x, y, l]) => l && n.p[Math.min(n.h - 1, Math.floor(y * n.h)) * n.w + Math.min(n.w - 1, Math.floor(x * n.w))] > .5), m = await whole([...o.pts, ...points]); let both = 0, old = 0; for (let k = 0; k < m.p.length; k++) if (o.p[k] > .5) { old++; if (m.p[k] > .5) both++; }
     if ((inN || m.score > n.score && both > .9 * old) && (!best || m.score > best.score)) best = {...m, into: i};
   }
-  const r = best || (n.score < .4 ? {...surest(n.a), into: -1} : {...n, into: -1}); delete r.a; return r;
+  let size = 0; for (const v of n.p) if (v > .5) size++; const r = best || (n.score < .4 || size < .003 * n.p.length ? {...surest(n.a), into: -1} : {...n, into: -1}); delete r.a; return r;
 }
 onmessage = async ({data: {id, key, bmp, points, big, others}}) => {
   try { await load(id); if (bmp) await look(id, key, bmp); if (!points) return postMessage({id, ok: true}); const r = await ask(points, big, others); postMessage({id, ...r}, [r.p.buffer]); } catch (e) { postMessage({id, error: String(e?.message || e)}); } finally { bmp?.close(); }
