@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><title>Render Helper</title>
 <meta name="claude:search" content="A background remover for character images, made for wiki renders. Open a picture, it cuts the character out on your own device, then you fix edges by touch or mouse and save a transparent PNG at full size. It can also upscale and clean low-quality images. Dark navy and blue look matching the VS Battles forum, with tools along the bottom. Also known as a render maker, cutout tool or remove-background app.">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png"><meta name="theme-color" content="#1b192f">
-<link rel="stylesheet" crossorigin href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600;700;800&display=swap"><link rel="stylesheet" href="style.css?v=4"></head>
+<link rel="stylesheet" crossorigin href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600;700;800&display=swap"><link rel="stylesheet" href="style.css?v=6"></head>
 <body class="start">
 <header>
   <b id="brand">Render Helper</b>
@@ -52,6 +52,7 @@
   <label class="tick">Mark half-cut pixels in red<input type="checkbox" id="half"></label></section>
   <section><h2>Cut again</h2><div class="seg"><button data-model="auto">Smart</button><button data-model="general">Character</button><button data-model="anime">Anime</button></div><p>Smart keeps weapons, wings and glow when the background is simple.</p>
   <label class="tick">Light mode: less memory, rougher cuts<input type="checkbox" id="light"></label></section>
+  <section><h2>Strong model <i class="tag">Test</i></h2><div class="seg"><button data-model="max">Combined</button><button data-model="maxonly">On its own</button></div><p>For a PC with about 2 GB of free memory. Downloads 65 MB once. Best on color art and photos. On its own it is weak on manga. Tap Smart to go back.</p></section>
   <section id="upslot"></section>
   <section id="ai" hidden><h2>AI check</h2><label>What was asked for<textarea id="ask" rows="2" placeholder="Standard render, keep the halo"></textarea></label><button id="check">Check with Claude</button><p>Sends this picture to Claude and uses your own Claude limits.</p></section>
   <section><h2>File</h2><label>File name<input id="name" value="Character_Render"></label><label class="tick">Crop empty space<input type="checkbox" id="crop"></label><label class="tick">Fit Fandom's limits: 8 MB, 5000 px<input type="checkbox" id="cap" checked></label><p id="dims"></p></section>
@@ -72,4 +73,4 @@
   <p class="keys">Undo <kbd>Ctrl Z</kbd> Redo <kbd>Ctrl Y</kbd> Move <kbd>V</kbd> Fit to screen <kbd>0</kbd></p><p>Zoom with two fingers, or the mouse wheel on a PC.</p></dialog>
 <dialog id="report"><button class="x" data-close>Done</button><h2>AI check</h2><p id="sum"></p><div id="issues"></div></dialog>
 <dialog id="saved"><button class="x" data-close>Done</button><h2>Saved</h2><p>It is in your downloads. To put it in your photos, touch and hold the picture and save it.</p><img id="shot" alt="Your finished cutout"></dialog>
-<script src="setup.js"></script><script type="module" src="app.js?v=5"></script></body></html>
+<script src="setup.js"></script><script type="module" src="app.js?v=6"></script></body></html>

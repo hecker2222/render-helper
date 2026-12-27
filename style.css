@@ -7,7 +7,7 @@ button{font:inherit;font-size:15px;font-weight:600;color:inherit;min-height:44px
 button:active:not(:disabled){transform:scale(.96)}button:disabled{opacity:.38;cursor:default}.primary,button[aria-pressed=true]{background:var(--hit);color:#fff}
 :focus-visible{outline:2px solid var(--lite);outline-offset:2px}
 button svg{width:24px;height:24px;display:block;flex:none;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
-h1{font-size:28px;line-height:1.15;font-weight:800;letter-spacing:-.015em;margin:0;text-wrap:balance}h2{font-size:17px;font-weight:700;margin:0 0 10px}p{margin:0;color:var(--dim)}
+.tag{font-style:normal;font-size:12px;font-weight:600;color:var(--lite);border:1px solid currentColor;border-radius:9px;padding:1px 8px;margin-left:6px;vertical-align:2px}h1{font-size:28px;line-height:1.15;font-weight:800;letter-spacing:-.015em;margin:0;text-wrap:balance}h2{font-size:17px;font-weight:700;margin:0 0 10px}p{margin:0;color:var(--dim)}
 kbd{font:inherit;font-size:.85em;font-weight:600;background:var(--btn);border-radius:5px;padding:2px 7px;color:var(--text)}
 
 /* top bar */

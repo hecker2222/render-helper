@@ -15,15 +15,15 @@ function say(text, {stay = false, part} = {}) {
 }
 
 /* ---------- cutting (in a worker, on this device) ---------- */
-const worker = new Worker(new URL('worker.js?v=5', import.meta.url), {type: 'module'}), waiting = new Map();
+const worker = new Worker(new URL('worker.js?v=6', import.meta.url), {type: 'module'}), waiting = new Map();
 let seq = 0;
-const TOTAL = {engine: 14.85e6, model: 44.07e6}, WHAT = {engine: 'Getting the cutter ready', model: 'Downloading an AI model, 44 MB, first time only'}; let kind = 'art';
+const TOTAL = {engine: 14.85e6, model: 44.07e6, max: 64.85e6}, WHAT = {max: 'Downloading the strong model, 65 MB, first time only', engine: 'Getting the cutter ready', model: 'Downloading an AI model, 44 MB, first time only'}; let kind = 'art';
 worker.onmessage = ({data}) => {
   const w = waiting.get(data.id); if (!w) return;
   if (data.tile) w.tile?.(data);
   if (data.tile) return say(w.what, {stay: true, part: data.tile});
   if (data.preview) { w.preview?.(data.preview); return; }
-  if (data.stage) return pace(data.stage === 'cutting' ? 'Taking a closer look' : data.stage === 'looking' ? 'Finding the character' : data.stage === 'details' ? 'Adding small details' : w.what, data.stage);
+  if (data.stage) return pace(data.stage === 'cutting' ? 'Taking a closer look' : data.stage === 'looking' ? 'Finding the character' : data.stage === 'details' ? 'Adding small details' : data.stage === 'strong' ? 'Strong model at work' : w.what, data.stage);
   if (data.got) { if (TOTAL[data.label]) say(WHAT[data.label], {stay: true, part: data.got / TOTAL[data.label]}); return; }
   waiting.delete(data.id); data.error ? w.no(new Error(data.error)) : w.ok(data);
 };
@@ -31,7 +31,7 @@ worker.onerror = e => { for (const w of waiting.values()) w.no(new Error(e.messa
 // A progress bar that knows how long this device took last time.
 let pacer; const began = {};
 function pace(text, stage) {
-  clearInterval(pacer); const t0 = performance.now(), guess = +store.get('t-' + stage) || {looking: 4e3, cutting: 25e3, details: 3e3, studying: 12e3}[stage]; began.stage = stage; began.t = t0;
+  clearInterval(pacer); const t0 = performance.now(), guess = +store.get('t-' + stage) || {looking: 4e3, cutting: 25e3, details: 3e3, strong: 20e3, studying: 12e3}[stage]; began.stage = stage; began.t = t0;
   const tick = () => say(text, {stay: true, part: 1 - Math.exp(-1.6 * (performance.now() - t0) / guess)}); tick(); pacer = setInterval(tick, 250);
 }
 function paced() { clearInterval(pacer); if (began.stage) store.set('t-' + began.stage, Math.round(performance.now() - began.t)); began.stage = null; }
@@ -130,12 +130,13 @@ async function upscale(f) {
 async function runCut(x, y, w, h, fallback, what, preview, use = model) {
   const bmp = await createImageBitmap(S.src, x, y, w, h), id = ++seq;
   // If the phone kills this page mid-cut, the flag survives and the next visit starts in light mode.
-  store.set('trying', '1');
-  try { return await new Promise((ok, no) => { waiting.set(id, {ok, no, what, preview}); worker.postMessage({id, bmp, model: use, size: $('light').checked ? 768 : 1024, fallback}, [bmp]); }); }
+  if (!use.startsWith('max')) store.set('trying', '1');
+  try { return await new Promise((ok, no) => { waiting.set(id, {ok, no, what, preview}); worker.postMessage({id, bmp, model: use, size: $('light').checked && !use.startsWith('max') ? 768 : 1024, fallback}, [bmp]); }); }
   finally { paced(); store.set('trying', null); }
 }
 function setBusy(b) { busy = b; for (const id of ['upb', 'trim', 'specks', 'haze', 'save', 'check', 'orig']) $(id).disabled = b || !S; upInfo(); all$('[data-model]').forEach(x => x.disabled = b || !S); syncUndo(); }
 function failed(e) {
+  if (model.startsWith('max')) { setModel('auto'); return say(/memory|alloc|range|abort/i.test(e.message) ? 'Not enough free memory for the strong model. Close other tabs and try again. Back to Smart for now.' : 'The strong model failed, so it is back to Smart: ' + e.message, {stay: true}); }
   if (!$('light').checked && /memory|alloc|range|abort/i.test(e.message)) { $('light').checked = true; store.set('light', '1'); say('This device ran out of memory. Light mode is now on, so please cut again.', {stay: true}); }
   else say('The cut failed: ' + e.message, {stay: true});
 }

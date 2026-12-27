@@ -8,4 +8,4 @@ Cuts out, cleans up and upscales character images in the browser. Pictures stay 
 3. After a few minutes it is at `https://YOUR-NAME.github.io/REPOSITORY/`.
 
 ## Credits
-IS-Net / DIS (Xuebin Qin et al., Apache 2.0), anime-segmentation (SkyTNT, Apache 2.0), EfficientSAM (Yunyang Xiong et al., Apache 2.0), YOLOX (Megvii, Apache 2.0), Real-ESRGAN (Xintao Wang et al., BSD 3-Clause), ONNX Runtime Web (Microsoft, MIT). Model weights were converted to 8 bits.
+IS-Net / DIS (Xuebin Qin et al., Apache 2.0), anime-segmentation (SkyTNT, Apache 2.0), EfficientSAM (Yunyang Xiong et al., Apache 2.0), YOLOX (Megvii, Apache 2.0), BiRefNet (Peng Zheng et al., MIT; sampling steps rewritten to use less memory), Real-ESRGAN (Xintao Wang et al., BSD 3-Clause), ONNX Runtime Web (Microsoft, MIT). Model weights were converted to 8 bits.

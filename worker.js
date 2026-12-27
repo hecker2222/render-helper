@@ -2,7 +2,7 @@ import * as ort from './ort.js';
 import {keyBackground, keepParts, findBubbles, grow} from './key.js?v=5';
 import {fuse} from './fuse.js?v=5';
 import {refineEdge, settle, solid} from './edge.js?v=5';
-ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1;
+ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(navigator.hardwareConcurrency > 8 ? 8 : 4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1;
 ort.env.logLevel = 'error';
 let live = null, engine = false;
 
@@ -112,26 +112,35 @@ function answer(q, W, H) { const {r, N, p} = q, a = new Float32Array(r.w * r.h);
 const covered = m => { let on = 0; for (let i = 0; i < m.length; i++) if (m[i] > 128) on++; return on / m.length; };
 
 // Who is the character, and what belongs to them? Tested on real render requests: manga, comic covers, games, glow.
-async function smart(bmp, size, id) {
-  const r = await identify(bmp, size, id), W = bmp.width, H = bmp.height, s = sized(bmp, 1500), b = findBubbles(s.d, s.w, s.h).mask;
+async function smart(bmp, size, id, strong) {
+  const r = await identify(bmp, size, id, strong), W = bmp.width, H = bmp.height, s = sized(bmp, 1500), b = findBubbles(s.d, s.w, s.h).mask;
   const g = pixels(bmp), scale = r.scale || 1, glow = r.tint ? new Uint8Array(W * H) : null; if (glow) for (let i = 0; i < glow.length; i++) glow[i] = r.tint[i * 4 + 3] || (r.seam && r.seam[i] > .5) ? 1 : 0; r.seam = null;
   const e = refineEdge(g, W, H, r.used === 'everything' ? r.mask : settle(g, W, H, r.mask), scale, {frozen: glow, fine: r.fine}); r.fine = null; r.mask = e.mask;
   if (e.tint) { if (r.tint) { for (let i = 0; i < glow.length; i++) if (!r.tint[i * 4 + 3] && e.tint[i * 4 + 3]) for (let k = 0; k < 4; k++) r.tint[i * 4 + k] = e.tint[i * 4 + k]; } else r.tint = e.tint; }
   if (b) { const m = s.w === W ? b : stretch(b, s.w, s.h, W, H); for (let i = 0; i < r.mask.length; i++) if (m[i] > .3) r.mask[i] = 0; r.cover = covered(r.mask); }
   return r;
 }
-async function identify(bmp, size, id) {
+// Test module: BiRefNet, a much bigger model. Its sampling steps were rewritten to work in slices, which cut it from over 7.5 GB of memory to about 2.
+async function strongLook(bmp, id) {
+  if (live?.key !== 'max') { if (live) { await live.s.release(); live = null; } seen = null; await boot(id);
+    const net = await get(['a', 'b', 'c', 'd'].map(p => `m/max-${p}.bin`), id, 'max'); self.postMessage({id, stage: 'strong'}); live = {key: 'max', s: await ort.InferenceSession.create(net, {executionProviders: ['wasm'], enableCpuMemArena: false, enableMemPattern: false})}; }
+  self.postMessage({id, stage: 'strong'}); const N = 1024, n = N * N, c = new OffscreenCanvas(N, N), g = c.getContext('2d', {willReadFrequently: true}); g.imageSmoothingQuality = 'high'; g.drawImage(bmp, 0, 0, N, N);
+  const d = g.getImageData(0, 0, N, N).data, t = new Float32Array(3 * n), M = [.485, .456, .406], S = [.229, .224, .225]; for (let k = 0; k < 3; k++) for (let i = 0; i < n; i++) t[k * n + i] = (d[i * 4 + k] / 255 - M[k]) / S[k];
+  const s = live.s, o = (await s.run({[s.inputNames[0]]: new ort.Tensor('float32', t, [1, 3, N, N])}))[s.outputNames.at(-1)].data, p = new Float32Array(n); for (let i = 0; i < n; i++) p[i] = 1 / (1 + Math.exp(-o[i])); return {p, r: {x: 0, y: 0, w: N, h: N}, N};
+}
+async function identify(bmp, size, id, strong) {
   const W = bmp.width, H = bmp.height, s = sized(bmp, 1500);
   const finish = (k, a, seam) => { const full = s.w === W ? a : stretch(a, s.w, s.h, W, H), mask = new Uint8Array(W * H); for (let i = 0; i < mask.length; i++) mask[i] = full[i] * 255 + .5;
     return {mask, tint: s.w === W ? k.tint : stretch(k.tint, s.w, s.h, W, H, 4), cover: covered(mask), used: 'everything', scale: W / s.w, seam: seam && (s.w === W ? seam : stretch(seam, s.w, s.h, W, H))}; };
   const soft = q => { const mask = enlarge(q.p, q.r, bmp, q.N); return {mask, cover: covered(mask), used: 'character', scale: Math.max(W / q.r.w, H / q.r.h)}; };
+  const alone = q => ({...soft(q), used: 'strong', scale: Math.max(W, H) / 1024}); if (strong === 'maxonly') return alone(await strongLook(bmp, id));
   const quick = await look(bmp, 'anime', 640, id, 'looking');
   if (quick.cover > .03) self.postMessage({id, preview: enlarge(quick.p, quick.r, bmp, quick.N)});
   let who = quick;
   if (quick.cover > .03) {
     // Simple background and nothing printed behind the character: this is already the answer.
     const p = answer(quick, s.w, s.h), k = keyBackground(s.d, s.w, s.h, p);
-    if (k.ok) { const q = keepParts(s.d, s.w, s.h, k, p); if (q.dropped < .004) return finish(k, q.a, q.seam); }
+    if (k.ok) { const q = keepParts(s.d, s.w, s.h, k, p); if (q.dropped < .004 && (!strong || k.rich)) return finish(k, q.a, q.seam); }
   }
   const hint = answer(quick, s.w, s.h), close = await look(bmp, 'anime', size, id, 'cutting');
   if (close.cover > .03) {
@@ -141,6 +150,9 @@ async function identify(bmp, size, id) {
   else who = null;
   // Monsters, machines and photos the anime model does not know go to the general one.
   const prior = who || await glance(bmp, id), p = who ? answer(who, s.w, s.h) : stretch(prior.p, prior.N, prior.N, s.w, s.h), k = keyBackground(s.d, s.w, s.h, p);
+  if (strong && !(k.ok && k.rich)) { const b = await strongLook(bmp, id); if (!who) return alone(b);
+    const f = fuse(s.d, s.w, s.h, p, stretch(b.p, 1024, 1024, s.w, s.h), hint), mask = enlarge(f.F, {x: 0, y: 0, w: s.w, h: s.h}, bmp, s.w);
+    return {mask, cover: covered(mask), used: 'strong', core: solid(enlarge(who.p, who.r, bmp, who.N)), scale: Math.max(W, H) / 1024, fine: s.w === W ? f.fine : stretch(f.fine, s.w, s.h, W, H).map(v => v > .4 ? 1 : 0)}; }
   if (k.ok) { const q = keepParts(s.d, s.w, s.h, k, p); return finish(k, q.a, q.seam); }
   if (who && size > 800) { // busy background: let the second model add what the first one missed
     const core = solid(enlarge(who.p, who.r, bmp, who.N)); self.postMessage({id, preview: core});
@@ -349,7 +361,7 @@ self.onmessage = async ({data: {id, bmp, model, size, fallback, up, pick, rope, 
     return bmp.close();
   }
   try {
-    if (model === 'auto') { const r = await smart(bmp, size, id); return self.postMessage({id, ...r}, [r.mask.buffer]); }
+    if (model === 'auto' || model.startsWith('max')) { const r = await smart(bmp, size, id, model === 'auto' ? null : model); return self.postMessage({id, ...r}, [r.mask.buffer]); }
     let used = model, r = await cut(bmp, model, size, id);
     if (fallback && r.cover < .01) { const alt = model === 'anime' ? 'general' : 'anime', q = await cut(bmp, alt, size, id); if (q.cover > r.cover * 2) { r = q; used = alt; } }
     const e = fine(bmp, settle(pixels(bmp), bmp.width, bmp.height, r.mask), size); self.postMessage({id, mask: e.mask, tint: e.tint, cover: r.cover, used}, [e.mask.buffer]);
