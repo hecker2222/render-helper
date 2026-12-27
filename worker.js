@@ -181,10 +181,18 @@ async function lasso(bmp, {pts, v, key}, id) {
     const deep = [], left = sd.slice(); for (let k = 0; k < 3; k++) { let at = 0; for (let i = 1; i < n; i++) if (left[i] > left[at]) at = i; const r = left[at]; if (r <= 1) break; const X = at % w, Y = at / w | 0; deep.push(X, Y);
       const R = Math.max(8, r * 1.5); for (let y = Math.max(0, Y - R | 0); y < Math.min(h, Y + R); y++) for (let x = Math.max(0, X - R | 0); x < Math.min(w, X + R); x++) if ((x - X) ** 2 + (y - Y) ** 2 < R * R) left[y * w + x] = -1; }
     const ask = async more => { const q = [...box, ...more], z = q.length / 2, o = await tapper.run({image_embeddings: emb, batched_point_coords: new ort.Tensor('float32', q, [1, 1, z, 2]), batched_point_labels: new ort.Tensor('float32', [2, 3, ...Array(z - 2).fill(1)], [1, 1, z]), orig_im_size: new ort.Tensor('int64', BigInt64Array.from([BigInt(h), BigInt(w)]), [2])});
-      // Of the model's three guesses, take the one that agrees best with the outline.
-      const m = o.output_masks.data, s = o.iou_predictions.data; let best = 0, score = -9; for (let k = 0; k < s.length; k++) { let a = 0, b = 0; for (let i = 0; i < n; i++) { const on = m[k * n + i] > 0; if (on && ins[i]) a++; if (on || ins[i]) b++; } const q = a / b + .3 * s[k]; if (q > score) { score = q; best = k; } }
-      return m.slice(best * n, (best + 1) * n); };
-    const m = await ask([]), m2 = await ask(deep); for (let i = 0; i < n; i++) m[i] = Math.max(-10, Math.min(10, (m[i] + m2[i]) / 2));
+      // Each guess and its opposite compete. The wanted thing fills the loop but rarely runs along the drawn line; background does.
+      const m = o.output_masks.data, s = o.iou_predictions.data; let best = null;
+      for (let k = 0; k < s.length; k++) for (const f of [1, -1]) {
+        let a = 0, b = 0, e = 0; for (let i = 0; i < n; i++) { const on = m[k * n + i] * f > 0; if (on && ins[i]) { a++; if (rim[i]) e++; } if ((on && f > 0) || ins[i]) b++; }
+        const q = Math.min(.5, a / b) + .3 * s[k] - .9 * e / edge - (f < 0 ? .2 : 0) - (a < .04 * area ? 1 : 0); if (!best || q > best.q) best = {q, f, k}; }
+      const r = m.slice(best.k * n, (best.k + 1) * n); if (best.f < 0) for (let i = 0; i < n; i++) r[i] = -r[i]; return {m: r, q: best.q}; };
+    // The strip just inside the line, leaving out where the loop runs along the picture's own border.
+    const rim = new Uint8Array(n), T = Math.max(3, Math.min(w, h) * .006), B = T * 2; let edge = 1; for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) if (sd[i] > 0 && sd[i] < T && x > B && y > B && x < w - B && y < h - B) { rim[i] = 1; edge++; }
+    const one = await ask([]), two = await ask(deep), m = (one.q >= two.q ? one : two).m, other = one.q >= two.q ? two : one;
+    // Blend the two readings only when they mean the same thing.
+    let both = 0, any = 1; for (let i = 0; i < n; i++) if (ins[i]) { const a = m[i] > 0, b = other.m[i] > 0; if (a && b) both++; if (a || b) any++; }
+    const mix = both / any > .55; for (let i = 0; i < n; i++) m[i] = Math.max(-10, Math.min(10, mix ? (m[i] + other.m[i]) / 2 : m[i]));
     roped = {m, sd, w, h, S: Math.max(4, Math.sqrt(area) * .12)};
   }
   // v = 0 is exactly the drawn line, v = 1 trusts the recognised object. In between, both have a say.

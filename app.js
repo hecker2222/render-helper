@@ -1,5 +1,6 @@
 const $ = id => document.getElementById(id), all$ = q => document.querySelectorAll(q);
 const view = $('view'), vg = view.getContext('2d'), stage = $('stage');
+const wide = matchMedia('(min-width:900px)');
 let S = null, tool = 'erase', model = 'auto', picId = 0, bgi = 0;
 let cam = {x: 0, y: 0, z: 1}, mouse = null, drag = null, showOrig = false, busy = false, boxes = [], hot = -1, undo = [], redo = [], sample = null, downloads = null;
 const BGS = ['check', '#ff00e6', '#ffffff', '#000000'];
@@ -14,7 +15,7 @@ function say(text, {stay = false, part} = {}) {
 }
 
 /* ---------- cutting (in a worker, on this device) ---------- */
-const worker = new Worker(new URL('worker.js', import.meta.url), {type: 'module'}), waiting = new Map();
+const worker = new Worker(new URL('worker.js?v=3', import.meta.url), {type: 'module'}), waiting = new Map();
 let seq = 0;
 const TOTAL = {engine: 14.85e6, model: 44.07e6}, WHAT = {engine: 'Getting the cutter ready', model: 'Downloading the AI model, 44 MB, first time only'}; let kind = 'art';
 worker.onmessage = ({data}) => {
@@ -102,7 +103,7 @@ async function runCut(x, y, w, h, fallback, what, preview, use = model) {
   try { return await new Promise((ok, no) => { waiting.set(id, {ok, no, what, preview}); worker.postMessage({id, bmp, model: use, size: $('light').checked ? 768 : 1024, fallback}, [bmp]); }); }
   finally { paced(); store.set('trying', null); }
 }
-function setBusy(b) { busy = b; for (const id of ['upb', 'trim', 'specks', 'haze', 'save', 'check', 'orig']) $(id).disabled = b || !S; all$('[data-model]').forEach(x => x.disabled = b || !S); syncUndo(); }
+function setBusy(b) { busy = b; for (const id of ['upb', 'trim', 'specks', 'haze', 'save', 'check', 'orig']) $(id).disabled = b || !S; upInfo(); all$('[data-model]').forEach(x => x.disabled = b || !S); syncUndo(); }
 function failed(e) {
   if (!$('light').checked && /memory|alloc|range|abort/i.test(e.message)) { $('light').checked = true; store.set('light', '1'); say('This device ran out of memory. Light mode is now on, so please cut again.', {stay: true}); }
   else say('The cut failed: ' + e.message, {stay: true});
@@ -116,7 +117,7 @@ async function cutAll() {
     const r = await runCut(0, 0, S.w, S.h, true, 'Cutting', p => { if (S !== mine) return; S.mask.set(p); S.tint = null; refresh(all()); document.body.dataset.first = Math.round(performance.now() - t); }); if (S !== mine) return;
     S.tint = r.tint || null; S.mask.set(r.mask); pushPatch(old, all()); refresh(all()); if (r.used === 'anime' && model === 'general') setModel('anime');
     const sec = Math.round((performance.now() - t) / 1000); document.body.dataset.cut = JSON.stringify({sec, cover: r.cover, used: r.used});
-    say(r.cover < .01 ? 'No character found. Use Lasso and draw around them.' : `Done in ${sec} s. Something missing? Use Select and tap it.`);
+    say(r.cover < .01 ? 'No character found. Use Lasso and draw around them.' : 'Done. Tap missing parts with Select.');
   } catch (e) { failed(e); } finally { setBusy(false); }
 }
 async function recut(b) {
@@ -145,7 +146,7 @@ async function load(blob, name) {
   const mk = () => new OffscreenCanvas(w, h), src = mk(), sg = src.getContext('2d', {willReadFrequently: true}); sg.imageSmoothingQuality = 'high'; sg.drawImage(bmp, 0, 0, w, h); bmp.close();
   const rgb = sg.getImageData(0, 0, w, h).data, mask = new Uint8Array(w * h);
   let clear = false; for (let i = 0; i < mask.length; i++) { mask[i] = rgb[i * 4 + 3]; if (mask[i] < 250) clear = true; }
-  setPicture(w, h, src, rgb, mask); $('empty').hidden = true; if (shrunk) $('dims').textContent += ' It was shrunk so phones can handle it.';
+  setPicture(w, h, src, rgb, mask); $('empty').hidden = true; document.body.classList.remove('start'); if (shrunk) $('dims').textContent += ' It was shrunk so phones can handle it.';
   if (name) $('name').value = name.replace(/\.\w+$/, '').replace(/[\s_]+/g, '_').replace(/_?render$/i, '') + '_Render';
   refresh(all()); fit(); setBusy(false);
   if (clear) say('This picture is already transparent, so it was not cut.'); else await cutAll();
@@ -244,7 +245,7 @@ function dab(ax, ay, bx, by) {
 }
 
 /* ---------- drawing ---------- */
-const checker = (() => { const c = new OffscreenCanvas(20, 20), g = c.getContext('2d'); g.fillStyle = '#d6d6d6'; g.fillRect(0, 0, 20, 20); g.fillStyle = '#fff'; g.fillRect(0, 0, 10, 10); g.fillRect(10, 10, 10, 10); return vg.createPattern(c, 'repeat'); })();
+const checker = (() => { const c = new OffscreenCanvas(20, 20), g = c.getContext('2d'); g.fillStyle = '#d8d8e2'; g.fillRect(0, 0, 20, 20); g.fillStyle = '#fff'; g.fillRect(0, 0, 10, 10); g.fillRect(10, 10, 10, 10); return vg.createPattern(c, 'repeat'); })();
 const brush = () => $('size').value / cam.z; // same size under the finger at any zoom
 let queued = false;
 function draw() { if (!queued) { queued = true; requestAnimationFrame(paint); } }
@@ -265,6 +266,8 @@ function paint() {
   queued = false; const d = devicePixelRatio, cw = Math.round(stage.clientWidth * d), ch = Math.round(stage.clientHeight * d);
   if (view.width !== cw || view.height !== ch) { view.width = cw; view.height = ch; }
   vg.clearRect(0, 0, cw, ch); if (!S) return; scene(cam.x * d, cam.y * d, cam.z * d);
+  // Show the brush size while its slider moves.
+  if (ring) for (const [w, c] of [[4, '#000'], [2, '#fff']]) { vg.lineWidth = w * d; vg.strokeStyle = c; vg.beginPath(); vg.arc(cw / 2, ch / 2, $('size').value / 2 * d, 0, 7); vg.stroke(); }
   // Magnifier in the far corner, so a finger never hides the spot being painted.
   if (drag?.kind === 'brush' && drag.touch && mouse) {
     const L = 124 * d, m = 10 * d, left = mouse.x * cam.z + cam.x > stage.clientWidth / 2, X = left ? m : cw - L - m, z = cam.z * d * 1.7;
@@ -316,6 +319,7 @@ view.addEventListener('pointerleave', () => { if (!drag) { mouse = null; draw();
 view.addEventListener('wheel', e => { e.preventDefault(); if (!S) return; fitted = false; const p = at(e), z = Math.max(.02, Math.min(32, cam.z * Math.exp(-e.deltaY * .0015))); cam.x += p.x * (cam.z - z); cam.y += p.y * (cam.z - z); cam.z = z; draw(); }, {passive: false});
 
 /* ---------- controls ---------- */
+const NAMES = {pick: 'Select', lasso: 'Lasso', wand: 'Wand', recut: 'Box cut', erase: 'Eraser', keep: 'Restore', pan: 'Move'};
 const HELP = {
   pick: 'Tap a part to add it. Tap a kept part to remove it.',
   lasso: 'Draw a rough loop around something. It finds the edges for you.',
@@ -326,8 +330,8 @@ const HELP = {
   pan: 'Drag to move. Two fingers zoom with any tool.'};
 function setTool(t) {
   if (t !== tool) rope = null; tool = t; const asked = !!rope?.mask;
-  all$('[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === t)); $('help').textContent = HELP[t];
-  $('help').hidden = asked; $('ropeRow').hidden = !asked; $('sizeRow').hidden = t !== 'erase' && t !== 'keep'; $('tolRow').hidden = t !== 'wand'; $('onlyRow').hidden = t !== 'recut'; draw();
+  all$('[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === t)); $('help').textContent = HELP[t]; $('toolName').textContent = NAMES[t];
+  $('about').hidden = asked && !wide.matches; if (asked) $('help').textContent = 'Slide to adjust the edge, then choose what to do with it.'; $('ropeRow').hidden = !asked; $('sizeRow').hidden = t !== 'erase' && t !== 'keep'; $('tolRow').hidden = t !== 'wand'; $('onlyRow').hidden = t !== 'recut'; draw();
 }
 all$('[data-rope]').forEach(b => b.onclick = () => b.dataset.rope === 'cancel' ? dropRope() : useRope(b.dataset.rope));
 $('guide').onclick = () => $('tour').showModal();
@@ -337,7 +341,15 @@ all$('[data-model]').forEach(b => b.onclick = () => { setModel(b.dataset.model);
 all$('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
 all$('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d) d.close(); }));
 $('more').onclick = () => $('sheet').showModal();
-$('upb').onclick = () => { all$('[data-f]').forEach(b => { const f = +b.dataset.f, big = S.w * S.h * f * f > 16.7e6; b.disabled = big; b.lastElementChild.textContent = big ? 'Too large for a phone' : `${S.w * f} x ${S.h * f} px`; }); $('unup').hidden = !S.prev; $('ups').showModal(); };
+function upInfo() { all$('[data-f]').forEach(b => { const f = +b.dataset.f, big = !!S && S.w * S.h * f * f > 16.7e6; b.disabled = busy || !S || big; b.lastElementChild.textContent = !S ? '' : big ? 'Too large' : `${S.w * f} x ${S.h * f} px`; }); $('unup').hidden = !S?.prev; $('unup').disabled = busy; }
+$('upb').onclick = () => { upInfo(); $('ups').showModal(); };
+// Phones get sheets; on a PC the same controls are docked at the side.
+function place() { const w = wide.matches; all$('dialog[open]').forEach(d => d.close()); $('upslot').append(...(w ? [$('upBody')] : [])); if (!w) $('ups').append($('upBody')); w ? stage.insertBefore($('looks'), $('empty')) : $('more').before($('looks'));
+  if (w) $('side').append($('opts'), $('panel')); else { document.querySelector('footer').prepend($('opts')); $('sheet').append($('panel')); } }
+wide.addEventListener('change', place); place();
+all$('input[type=range]').forEach(r => { const f = () => r.style.setProperty('--p', (r.value - r.min) / (r.max - r.min) * 100 + '%'); r.addEventListener('input', f); f(); });
+// The start picture: drag across it to see a cut.
+$('hero').onpointermove = e => { const r = $('hero').getBoundingClientRect(), x = Math.max(0, Math.min(360, (e.clientX - r.left) / r.width * 360)); $('cl').setAttribute('width', x); $('cr').setAttribute('x', x); $('cr').setAttribute('width', 360 - x); $('grip').setAttribute('transform', `translate(${x})`); };
 all$('[data-f]').forEach(b => b.onclick = () => { $('ups').close(); upscale(+b.dataset.f); });
 all$('[data-kind]').forEach(b => b.onclick = () => { kind = b.dataset.kind; all$('[data-kind]').forEach(x => x.setAttribute('aria-pressed', x === b)); });
 $('unup').onclick = () => { const p = S.prev, o = S.orig; $('ups').close(); setPicture(p.w, p.h, p.src, p.rgb, p.mask); S.orig = o; S.tint = p.tint; refresh(all()); fit(); syncUndo(); say(`Back to ${p.w} x ${p.h} px.`); };
@@ -346,7 +358,7 @@ for (const [id, fn] of [['trim', trim], ['specks', specks], ['haze', haze]]) $(i
 const showBg = () => $('bgb').style.setProperty('--c', BGS[bgi] === 'check' ? 'repeating-conic-gradient(#999 0 25%,#fff 0 50%) 0 0/12px 12px' : BGS[bgi]);
 $('bgb').onclick = () => { bgi = (bgi + 1) % BGS.length; showBg(); draw(); };
 $('orig').onclick = () => { showOrig = !showOrig; $('orig').setAttribute('aria-pressed', showOrig); draw(); };
-$('size').oninput = () => { mouse = null; draw(); };
+let ring = 0, ringEnd; $('size').oninput = () => { mouse = null; ring = 1; clearTimeout(ringEnd); ringEnd = setTimeout(() => { ring = 0; draw(); }, 700); draw(); };
 $('halo').onchange = () => S && refresh(all()); $('half').onchange = () => { if (!S) return; S.mg.clearRect(0, 0, S.w, S.h); refresh(all()); };
 $('light').onchange = () => store.set('light', $('light').checked ? '1' : null);
 $('open').onclick = $('open2').onclick = () => $('file').click();
@@ -380,7 +392,7 @@ $('save').onclick = async () => {
   if (downloads) { try { await downloads.save({filename, data}); return say(`Saved ${filename}, ${data.note}`); } catch {} }
   URL.revokeObjectURL(shotUrl); shotUrl = URL.createObjectURL(data);
   const a = document.createElement('a'); a.href = shotUrl; a.download = filename; a.click(); say(`Saved ${filename}, ${data.note}`);
-  $('shot').src = shotUrl; await $('shot').decode().catch(() => {}); $('saved').showModal();
+  $('shot').src = shotUrl; if (matchMedia('(pointer:coarse)').matches) { await $('shot').decode().catch(() => {}); $('saved').showModal(); }
 };
 
 /* ---------- optional AI check, on the viewer's own Claude ---------- */
