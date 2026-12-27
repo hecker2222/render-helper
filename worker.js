@@ -188,6 +188,14 @@ async function tap(bmp, {x, y, key, whole}, id) {
   const p = new Float32Array(n); for (let j = 0; j < n; j++) p[j] = Math.max(0, Math.min(1, m[best * n + j] / 4 + .5));
   return fine(bmp, enlarge(p, {x: 0, y: 0, w, h}, bmp, w), w);
 }
+// SAM is unsure on dark clothes over a dark background and answers in speckles. Settle those with their surroundings, then drop loose crumbs nobody tapped.
+function calmed({p, w, h, pts}) {
+  const K = [1, 4, 6, 4, 1], n = w * h, o = new Float32Array(n); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let s = 0, t = 0; for (let b = -2; b <= 2; b++) for (let a = -2; a <= 2; a++) { const X = x + a, Y = y + b; if (X < 0 || Y < 0 || X >= w || Y >= h) continue; const k = K[a + 2] * K[b + 2]; s += k * p[Y * w + X]; t += k; }
+    const v = p[y * w + x], m = s / t, u = Math.abs(m - v) > .45 ? 1 : 1 - Math.min(1, Math.abs(v - .5) * 2.2); o[y * w + x] = Math.max(0, Math.min(1, (v + (m - v) * u - .5) * 1.6 + .5)); }
+  const seen = new Uint8Array(n), kept = new Set(pts.map(([x, y]) => Math.min(h - 1, Math.floor(y * h)) * w + Math.min(w - 1, Math.floor(x * w)))), st = [];
+  for (let i = 0; i < n; i++) { if (seen[i] || o[i] < .1) continue; const px = [i]; let core = 0, keep = false; seen[i] = 1; st.push(i); while (st.length) { const c = st.pop(), x = c % w; if (o[c] > .5) core++; if (kept.has(c)) keep = true; for (const j of [x ? c - 1 : -1, x < w - 1 ? c + 1 : -1, c - w, c + w]) if (j >= 0 && j < n && !seen[j] && o[j] >= .1) { seen[j] = 1; px.push(j); st.push(j); } } if (!keep && core < n * .0012) for (const c of px) o[c] = 0; }
+  return o;
+}
 function fine(bmp, m, w) { const e = refineEdge(pixels(bmp), bmp.width, bmp.height, m, Math.max(1, bmp.width / w)); return {mask: e.mask, tint: e.tint}; }
 // Ask the tapping model: points or box corners in, its three guesses out.
 async function guess(coords, labels) {
@@ -352,7 +360,7 @@ async function upscale(bmp, mask, kind, f, id) {
   return {rgb: out, mask: om, w: OW, h: OH};
 }
 self.onmessage = async ({data: {id, bmp, model, size, fallback, up, pick, rope, zoom, people, polish, snap}}) => {
-  const job = snap ? () => fine(bmp, enlarge(snap.p, {x: 0, y: 0, w: snap.w, h: snap.h}, bmp, snap.w), snap.w * 1.5) : polish ? () => fine(bmp, polish, 1024) : zoom ? () => detail(bmp, zoom, id) : people ? () => crowd(bmp, people, id) : null; if (job) { try { self.postMessage({id, ...await job()}); } catch (e) { self.postMessage({id, error: String(e?.message || e)}); } return bmp.close(); }
+  const job = snap ? () => fine(bmp, enlarge(calmed(snap), {x: 0, y: 0, w: snap.w, h: snap.h}, bmp, snap.w), snap.w * 1.5) : polish ? () => fine(bmp, polish, 1024) : zoom ? () => detail(bmp, zoom, id) : people ? () => crowd(bmp, people, id) : null; if (job) { try { self.postMessage({id, ...await job()}); } catch (e) { self.postMessage({id, error: String(e?.message || e)}); } return bmp.close(); }
   if (rope) { try { const r = await lasso(bmp, rope, id); self.postMessage({id, ...r}, r.mask ? [r.mask.buffer] : []); } catch (e) { self.postMessage({id, error: String(e?.message || e)}); } return bmp.close(); }
   if (pick) { try { const r = pick.only ? (await study(bmp, pick.key, id), {ready: true}) : await tap(bmp, pick, id); self.postMessage({id, ...r}, r.mask ? [r.mask.buffer] : []); } catch (e) { self.postMessage({id, error: String(e?.message || e)}); } return bmp.close(); }
   if (up) {

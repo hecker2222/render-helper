@@ -15,7 +15,7 @@ function say(text, {stay = false, part} = {}) {
 }
 
 /* ---------- cutting (in a worker, on this device) ---------- */
-const worker = new Worker(new URL('worker.js?v=7', import.meta.url), {type: 'module'}), waiting = new Map();
+const worker = new Worker(new URL('worker.js?v=8', import.meta.url), {type: 'module'}), waiting = new Map();
 let seq = 0;
 const TOTAL = {engine: 14.85e6, model: 44.07e6, max: 64.85e6}, WHAT = {max: 'Downloading the strong model, 65 MB, first time only', engine: 'Getting the cutter ready', model: 'Downloading an AI model, 44 MB, first time only'}; let kind = 'art';
 worker.onmessage = ({data}) => {
@@ -56,7 +56,7 @@ function shapeOf(ids) {
 /* ---------- SAM 3 (test): tap to take, tap a wrong part to take it away ---------- */
 let sam = null, samOn = false, samPic = 0, samSeq = 0; const samWait = new Map();
 function samSend(msg, move) {
-  if (!sam) { sam = new Worker(new URL('sam3.js?v=3', import.meta.url), {type: 'module'});
+  if (!sam) { sam = new Worker(new URL('sam3.js?v=4', import.meta.url), {type: 'module'});
     sam.onerror = e => { for (const w of samWait.values()) w.no(new Error(e.message || 'it could not start')); samWait.clear(); sam = null; samPic = 0; };
     sam.onmessage = ({data}) => { const w = samWait.get(data.id); if (!w) return; if (data.got) return say(`Downloading SAM 3, ${Math.round(data.of / 1e6)} MB, first time only`, {stay: true, part: data.got / data.of}); if (data.info) { document.body.dataset.sam = JSON.stringify(data.info); return say('Starting SAM 3 on the graphics card', {stay: true}); } if (data.stage) return say('SAM 3 is studying the picture. The first time can take a minute', {stay: true}); samWait.delete(data.id); data.error ? w.no(new Error(data.error)) : w.ok(data); }; }
   return new Promise((ok, no) => { const id = ++samSeq; samWait.set(id, {ok, no}); sam.postMessage({id, ...msg}, move); });
@@ -68,10 +68,10 @@ $('sam').onchange = async () => { samOn = $('sam').checked; if (rope?.sam) dropR
 async function tapSam(x, y) {
   if (busy) return say('Still working, tap again in a moment.', {stay: true}); const mine = S, t = performance.now(), i = Math.floor(y) * S.w + Math.floor(x), old = rope?.sam ? rope.list : [], P = [x / S.w, y / S.h]; let list;
   const hit = rope?.mask?.[i] > 128 && old.findIndex(o => o.p[Math.floor(P[1] * o.h) * o.w + Math.floor(P[0] * o.w)] > .5); navigator.vibrate?.(12);
-  if (hit !== false && hit >= 0) list = old.map((o, k) => k === hit ? {pts: [...o.pts, [...P, 0]], big: o.big} : o); else list = [...old, {pts: [[...P, 1]], big: !part}];
+  if (hit !== false && hit >= 0) list = old.map((o, k) => k === hit ? {pts: [...o.pts, [...P, 0]], big: o.big, was: o.p} : o); else list = [...old, {pts: [[...P, 1]], big: !part}];
   setBusy(true); try { await samStudy(); if (S !== mine) return;
-    const todo = list.find(o => !o.p), r0 = await samSend({points: todo.pts, big: todo.big, others: todo.big ? list.filter(o => o.p && o.big).map(({pts, p}) => ({pts, p})) : []}); if (S !== mine) return; Object.assign(todo, {p: r0.p, w: r0.w, h: r0.h, score: r0.score}); if (r0.into >= 0) { const o = list.filter(o => o !== todo && o.big)[r0.into]; todo.pts = [...o.pts, ...todo.pts]; list = list.filter(q => q !== o); } const {w, h} = list[0], p = new Float32Array(w * h); for (const o of list) for (let k = 0; k < p.length; k++) if (o.p[k] > p[k]) p[k] = o.p[k];
-    const r = await send({snap: {p, w, h}}, ''); if (S !== mine) return; for (let k = 0; k < r.mask.length; k++) r.mask[k] = Math.min(r.mask[k], S.rgb[k * 4 + 3]); rope = {sam: true, tap: true, list, tint: r.tint}; showRope(r.mask); document.body.dataset.samTap = JSON.stringify({ms: Math.round(performance.now() - t), score: todo.score, picked: list.length, taps: todo.pts.length}); say('');
+    const todo = list.find(o => !o.p), r0 = await samSend({points: todo.pts, big: todo.big, was: todo.was, others: todo.big && !todo.was ? list.filter(o => o.p && o.big).map(({pts, p}) => ({pts, p})) : []}); if (S !== mine) return; Object.assign(todo, {p: r0.p, w: r0.w, h: r0.h, score: r0.score, was: null}); if (r0.into >= 0) { const o = list.filter(o => o !== todo && o.big)[r0.into]; todo.pts = [...o.pts, ...todo.pts]; list = list.filter(q => q !== o); } const {w, h} = list[0], p = new Float32Array(w * h); for (const o of list) for (let k = 0; k < p.length; k++) if (o.p[k] > p[k]) p[k] = o.p[k];
+    const r = await send({snap: {p, w, h, pts: list.flatMap(o => o.pts.filter(t => t[2]))}}, ''); if (S !== mine) return; for (let k = 0; k < r.mask.length; k++) r.mask[k] = Math.min(r.mask[k], S.rgb[k * 4 + 3]); rope = {sam: true, tap: true, list, tint: r.tint}; showRope(r.mask); document.body.dataset.samTap = JSON.stringify({ms: Math.round(performance.now() - t), score: todo.score, picked: list.length, taps: todo.pts.length}); say('');
   } catch (e) { samFail(e); } finally { setBusy(false); setTool(tool); }
 }
 async function tapWho(x, y) {
