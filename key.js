@@ -122,7 +122,7 @@ export function keepParts(rgba, w, h, key, who) {
   // Where a dropped part met the character, the background method has no edge, so the model draws it.
   const seam = grow(drop, w, h, R * 2 + 2), out = new Float32Array(n); let dropped = 0;
   for (let i = 0; i < n; i++) { if (drop[i]) dropped++; out[i] = drop[i] ? 0 : seam[i] ? Math.min(a[i], Math.max(0, Math.min(1, (who[i] - .25) / .5))) : a[i]; }
-  return {a: out, parts, dropped: dropped / n};
+  return {a: out, parts, dropped: dropped / n, seam: dropped ? seam : null};
 }
 
 // Speech bubbles: closed, rounded, almost white areas holding a handful of small dark letters.

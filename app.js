@@ -15,7 +15,7 @@ function say(text, {stay = false, part} = {}) {
 }
 
 /* ---------- cutting (in a worker, on this device) ---------- */
-const worker = new Worker(new URL('worker.js?v=3', import.meta.url), {type: 'module'}), waiting = new Map();
+const worker = new Worker(new URL('worker.js?v=4', import.meta.url), {type: 'module'}), waiting = new Map();
 let seq = 0;
 const TOTAL = {engine: 14.85e6, model: 44.07e6}, WHAT = {engine: 'Getting the cutter ready', model: 'Downloading the AI model, 44 MB, first time only'}; let kind = 'art';
 worker.onmessage = ({data}) => {
@@ -35,13 +35,42 @@ function pace(text, stage) {
   const tick = () => say(text, {stay: true, part: 1 - Math.exp(-1.6 * (performance.now() - t0) / guess)}); tick(); pacer = setInterval(tick, 250);
 }
 function paced() { clearInterval(pacer); if (began.stage) store.set('t-' + began.stage, Math.round(performance.now() - began.t)); began.stage = null; }
+const send = async (job, what, area) => { const bmp = await (area ? createImageBitmap(S.src, area.x, area.y, area.w, area.h) : createImageBitmap(S.src)), id = ++seq; return new Promise((ok, no) => { waiting.set(id, {ok, no, what}); worker.postMessage({id, bmp, ...job}, [bmp]); }); };
+// Clean edge colors found by the cutter, stored for the whole picture.
+function soak(tint, r) { if (!tint) return; S.tint ??= new Uint8Array(S.w * S.h * 4); for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) { const j = (y * r.w + x) * 4; if (!tint[j + 3]) continue; const i = ((r.y + y) * S.w + r.x + x) * 4; for (let k = 0; k < 4; k++) S.tint[i + k] = tint[j + k]; } }
+
+/* ---------- tap a character ---------- */
+// Runs quietly after every automatic cut, so a tap answers at once.
+let looking = null;
+function lookForPeople() { const mine = S; S.auto = S.mask.slice(); S.people = null; looking = send({people: {mask: S.auto, key: picId}}, '').then(r => { if (S !== mine) return; S.people = r; document.body.dataset.people = r.count; if (r.count > 1 && !busy && !rope && !drag) { setTool('pick'); setPart(false); say(`${r.count} characters found. Tap the one you want.`); } }).catch(() => { if (S === mine) S.people = {count: 0}; }); }
+let part = false;
+function setPart(p) { part = p; $('whole').setAttribute('aria-pressed', !p); $('piece').setAttribute('aria-pressed', p); setTool(tool); }
+// One character's area at full size, with a smooth border where two characters touch.
+function shapeOf(ids) {
+  const {who, w, h} = S.people, a = new OffscreenCanvas(w, h), d = new ImageData(w, h); for (let i = 0; i < who.length; i++) if (ids.has(who[i])) d.data[i * 4 + 3] = 255; a.getContext('2d').putImageData(d, 0, 0);
+  const b = new OffscreenCanvas(S.w, S.h), g = b.getContext('2d', {willReadFrequently: true}); g.imageSmoothingQuality = 'high'; g.filter = `blur(${Math.max(1, S.w / w * .8)}px)`; g.drawImage(a, 0, 0, S.w, S.h); const s = g.getImageData(0, 0, S.w, S.h).data, o = new Uint8Array(S.w * S.h);
+  // Along the outside the cut's own edge is used; the blur only matters between two characters.
+  const other = new Uint8Array(who.length); for (let i = 0; i < who.length; i++) if (who[i] && !ids.has(who[i])) other[i] = 1; let touch = other.includes(1);
+  for (let i = 0; i < o.length; i++) { if (!S.auto[i]) continue; const v = s[i * 4 + 3]; o[i] = !touch ? (v ? S.auto[i] : 0) : Math.min(S.auto[i], Math.max(0, Math.min(255, (v - 90) * 4))); } return o;
+}
+async function tapWho(x, y) {
+  if (busy) return; const mine = S; if (!S.people) { say('Looking for characters', {stay: true}); await looking; if (S !== mine) return; say(''); }
+  const P = S.people, near = () => { if (!P.who) return 0; const cx = x * P.w / S.w | 0, cy = y * P.h / S.h | 0; for (let r = 0; r < 14; r += 2) for (let a = 0; a < 12; a++) { const X = Math.round(cx + Math.cos(a / 2) * r), Y = Math.round(cy + Math.sin(a / 2) * r), v = X >= 0 && Y >= 0 && X < P.w && Y < P.h && P.who[Y * P.w + X]; if (v) return v; } return 0; };
+  const id = near(); navigator.vibrate?.(12);
+  if (id) { const ids = new Set(rope?.ids); ids.has(id) ? ids.delete(id) : ids.add(id); if (!ids.size && !rope?.extra) return dropRope(); const extra = rope?.extra; rope = {ids, extra, tap: true}; const m = shapeOf(ids); if (extra) for (let i = 0; i < m.length; i++) if (extra[i] > m[i]) m[i] = extra[i]; showRope(m); return setTool(tool); }
+  // The automatic cut missed this one: ask for the biggest thing under the finger.
+  setBusy(true); say(S.studied === picId ? 'Finding what you tapped' : 'Studying the picture, once per picture', {stay: true});
+  try { const r = await send({pick: {x: x / S.w, y: y / S.h, key: picId, whole: true}}, 'Finding what you tapped'); if (S !== mine) return; S.studied = picId; if (!r.mask) return say('Nothing clear there. Try Lasso, or tap another spot.');
+    soak(r.tint, all()); const m = r.mask; if (rope?.mask) for (let i = 0; i < m.length; i++) m[i] = Math.max(m[i], rope.mask[i]); rope = {ids: rope?.ids || new Set(), extra: m.slice(), tap: true}; showRope(m); say('');
+  } catch (e) { say('Select failed: ' + e.message, {stay: true}); } finally { paced(); setBusy(false); setTool(tool); }
+}
 async function pick(x, y) {
   if (busy) return; const mine = S, only = x === undefined; setBusy(true); if (S.studied !== picId) say('Studying the picture, once per picture', {stay: true});
   try {
     const bmp = await createImageBitmap(S.src), id = ++seq, r = await new Promise((ok, no) => { waiting.set(id, {ok, no, what: 'Studying the picture, once per picture'}); worker.postMessage({id, bmp, pick: only ? {only, key: picId} : {x: x / S.w, y: y / S.h, key: picId}}, [bmp]); });
     if (S !== mine) return; S.studied = picId;
     if (only) return say('Tap a part to add it. Tap a kept part to remove it.');
-    if (!r.mask) return say('Nothing clear to select there. Try another spot.');
+    if (!r.mask) return say('Nothing clear to select there. Try another spot.'); soak(r.tint, all());
     const old = S.mask.slice(), m = S.mask, off = m[Math.floor(y) * S.w + Math.floor(x)] > 128;
     for (let i = 0; i < m.length; i++) if (r.mask[i]) m[i] = off ? Math.min(m[i], 255 - r.mask[i]) : Math.max(m[i], Math.min(r.mask[i], S.rgb[i * 4 + 3]));
     if (off) { // take the part's own glow with it
@@ -72,8 +101,10 @@ async function throwRope(pts) {
 let snapping = false, again = false;
 $('snap').oninput = async () => { if (!rope?.mask) return; if (snapping) { again = true; return; } snapping = true;
   try { do { again = false; const mine = rope, r = await askRope({}); if (rope === mine && r.mask) showRope(r.mask); } while (again && rope); } catch (e) { say('Lasso failed: ' + e.message); } finally { snapping = false; } };
-function useRope(how) {
-  if (!rope?.mask || busy) return; const r = rope.mask, old = S.mask.slice(), m = S.mask, top = i => Math.min(r[i], S.rgb[i * 4 + 3]);
+async function useRope(how) {
+  if (!rope?.mask || busy) return; const mine = S; let r = rope.mask;
+  if (!rope.tap) { setBusy(true); try { const e = await send({polish: r}, ''); if (S !== mine || !rope) return; r = e.mask; if (how !== 'remove') soak(e.tint, all()); } catch {} finally { setBusy(false); } }
+  const old = S.mask.slice(), m = S.mask, top = i => Math.min(r[i], S.rgb[i * 4 + 3]);
   for (let i = 0; i < m.length; i++) m[i] = how === 'remove' ? Math.min(m[i], 255 - r[i]) : how === 'add' ? Math.max(m[i], top(i)) : top(i);
   dropRope(); pushPatch(old, all()); refresh(all()); say({only: 'Kept only that.', add: 'Added.', remove: 'Removed.'}[how] + ' Undo if that was wrong.');
 }
@@ -115,17 +146,20 @@ async function cutAll() {
     const old = S.mask.slice();
     // Show the quick first result at once, then swap in the careful one.
     const r = await runCut(0, 0, S.w, S.h, true, 'Cutting', p => { if (S !== mine) return; S.mask.set(p); S.tint = null; refresh(all()); document.body.dataset.first = Math.round(performance.now() - t); }); if (S !== mine) return;
-    S.tint = r.tint || null; S.mask.set(r.mask); pushPatch(old, all()); refresh(all()); if (r.used === 'anime' && model === 'general') setModel('anime');
+    S.tint = r.tint || null; S.mask.set(r.mask); pushPatch(old, all()); refresh(all()); lookForPeople(); if (r.used === 'anime' && model === 'general') setModel('anime');
     const sec = Math.round((performance.now() - t) / 1000); document.body.dataset.cut = JSON.stringify({sec, cover: r.cover, used: r.used});
-    say(r.cover < .01 ? 'No character found. Use Lasso and draw around them.' : 'Done. Tap missing parts with Select.');
+    say(r.cover < .01 ? 'No character found. Use Lasso and draw around them.' : 'Done. Tap a character to pick just them.');
   } catch (e) { failed(e); } finally { setBusy(false); }
 }
 async function recut(b) {
   if (busy) return; if (b.w < 16 || b.h < 16) return say('Drag a bigger box.');
-  const mine = S; setBusy(true); say('Re-cutting this area', {stay: true});
+  const mine = S; setBusy(true); say('Zooming in on this area', {stay: true});
   try {
-    const r = await runCut(b.x, b.y, b.w, b.h, false, 'Re-cutting this area', null, model === 'auto' ? 'general' : model); if (S !== mine) return;
-    if (r.cover < .005) return say('Nothing found in that box, so it was left alone.');
+    const mx = Math.round(b.w * .35), my = Math.round(b.h * .35), z = clip({x: b.x - mx, y: b.y - my, w: b.w + 2 * mx, h: b.h + 2 * my}), now = new Uint8Array(z.w * z.h); for (let y = 0; y < z.h; y++) now.set(S.mask.subarray((z.y + y) * S.w + z.x, (z.y + y) * S.w + z.x + z.w), y * z.w);
+    S.studied = null; const q = await send({zoom: {mask: now, box: {x: b.x - z.x, y: b.y - z.y, w: b.w, h: b.h}, key: 'z' + ++seq}}, 'Zooming in', z); if (S !== mine) return;
+    if (!q.mask) return say('Nothing clear in that box, so it was left alone. Try a little more room around it.');
+    const r = {mask: new Uint8Array(b.w * b.h)}, tint = q.tint && new Uint8Array(b.w * b.h * 4); for (let y = 0; y < b.h; y++) { const f = (b.y - z.y + y) * z.w + b.x - z.x; r.mask.set(q.mask.subarray(f, f + b.w), y * b.w); tint?.set(q.tint.subarray(f * 4, (f + b.w) * 4), y * b.w * 4); }
+    for (let i = 0; i < r.mask.length; i++) r.mask[i] = Math.min(r.mask[i], S.rgb[((b.y + (i / b.w | 0)) * S.w + b.x + i % b.w) * 4 + 3]); soak(tint, b);
     const old = S.mask.slice(), only = $('only').checked; if (only) S.mask.fill(0);
     for (let y = 0; y < b.h; y++) S.mask.set(r.mask.subarray(y * b.w, (y + 1) * b.w), (b.y + y) * S.w + b.x);
     pushPatch(old, only ? all() : b); refresh(only ? all() : b); say('Area re-cut. Undo if it got worse.');
@@ -136,7 +170,7 @@ async function recut(b) {
 function setPicture(w, h, src, rgb, mask) {
   const cut = new OffscreenCanvas(w, h), marks = new OffscreenCanvas(w, h);
   picId++; S = {w, h, src, orig: src, rgb, mask, cut, cg: cut.getContext('2d'), marks, mg: marks.getContext('2d')};
-  undo = []; redo = []; boxes = []; dropRope(); $('dims').textContent = `${w} x ${h} px.`;
+  undo = []; redo = []; boxes = []; dropRope(); delete document.body.dataset.people; $('dims').textContent = `${w} x ${h} px.`;
 }
 async function load(blob, name) {
   if (busy) return; let bmp;
@@ -231,14 +265,23 @@ function wand(px, py) {
     for (const q of [x ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W]) if (q >= 0 && q < W * H && !seen[q] && m[q]) {
       seen[q] = 1; if (Math.max(Math.abs(rgb[q * 4] - c[0]), Math.abs(rgb[q * 4 + 1] - c[1]), Math.abs(rgb[q * 4 + 2] - c[2])) <= T) st.push(q); } } });
 }
+// Smart edge: the brush only spreads through colors like the ones under its center, so it stops where the color changes.
+let sticky = store.get('sticky') !== '0';
+function follow(r, ax, ay, bx, by, R) {
+  const {w: W, rgb} = S, core = Math.max(1.2, Math.min(R * .22, 9)), out = new Float32Array(r.w * r.h), seeds = [], st = [], L = (bx - ax) ** 2 + (by - ay) ** 2 || 1;
+  for (let y = 0, i = 0; y < r.h; y++) for (let x = 0; x < r.w; x++, i++) { const X = r.x + x + .5, Y = r.y + y + .5, t = Math.max(0, Math.min(1, ((X - ax) * (bx - ax) + (Y - ay) * (by - ay)) / L)), d = Math.hypot(X - ax - t * (bx - ax), Y - ay - t * (by - ay)); if (d > core) continue;
+    out[i] = 1; st.push(i); const p = ((r.y + y) * W + r.x + x) * 4; if (seeds.length < 8 && seeds.every(s => Math.hypot(rgb[p] - s[0], rgb[p + 1] - s[1], rgb[p + 2] - s[2]) > 24)) seeds.push([rgb[p], rgb[p + 1], rgb[p + 2]]); }
+  while (st.length) { const i = st.pop(), x = i % r.w, y = i / r.w | 0; for (const j of [x ? i - 1 : -1, x < r.w - 1 ? i + 1 : -1, y ? i - r.w : -1, y < r.h - 1 ? i + r.w : -1]) { if (j < 0 || out[j]) continue; const p = ((r.y + (j / r.w | 0)) * W + r.x + j % r.w) * 4; let d = 1e9; for (const s of seeds) d = Math.min(d, Math.hypot(rgb[p] - s[0], rgb[p + 1] - s[1], rgb[p + 2] - s[2])); const v = Math.max(0, Math.min(1, (34 - d) / 12)); if (v > 0) { out[j] = v; if (v > .4) st.push(j); } } }
+  return out;
+}
 function dab(ax, ay, bx, by) {
   const R = brush() / 2, {w: W, mask: m} = S, r = clip({x: Math.min(ax, bx) - R - 1, y: Math.min(ay, by) - R - 1, w: Math.abs(ax - bx) + 2 * R + 2, h: Math.abs(ay - by) + 2 * R + 2});
   if (r.w <= 0 || r.h <= 0) return;
-  const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy || 1, keep = tool === 'keep';
+  const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy || 1, keep = tool === 'keep', near = sticky && R > 3 ? follow(r, ax, ay, bx, by, R) : null;
   for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) {
     const X = x + .5, Y = y + .5, t = Math.max(0, Math.min(1, ((X - ax) * dx + (Y - ay) * dy) / L)), d = Math.hypot(X - ax - t * dx, Y - ay - t * dy);
-    const c = Math.max(0, Math.min(1, R - d + .5)); if (!c) continue;
-    const i = y * W + x; m[i] = keep ? Math.max(m[i], c * S.rgb[i * 4 + 3]) : Math.min(m[i], 255 * (1 - c));
+    let c = Math.max(0, Math.min(1, R - d + .5)); if (c && near) c *= near[(y - r.y) * r.w + x - r.x]; if (!c) continue;
+    const i = y * W + x; if (keep && S.tint) S.tint[i * 4 + 3] = 0; m[i] = keep ? Math.max(m[i], c * S.rgb[i * 4 + 3]) : Math.min(m[i], 255 * (1 - c));
   }
   const a = drag.area; if (!a) drag.area = {...r}; else { const x2 = Math.max(a.x + a.w, r.x + r.w), y2 = Math.max(a.y + a.h, r.y + r.h); a.x = Math.min(a.x, r.x); a.y = Math.min(a.y, r.y); a.w = x2 - a.x; a.h = y2 - a.y; }
   refresh(r);
@@ -312,7 +355,7 @@ view.addEventListener('pointermove', e => {
 const end = e => {
   fingers.delete(e.pointerId); if (pinch) { if (!fingers.size) pinch = null; return; }
   const d = drag; drag = null; if (e.pointerType !== 'mouse') mouse = null;
-  if (d?.kind === 'brush' && d.area) pushPatch(d.old, d.area); if (e.type === 'pointerup') { if (d?.kind === 'box') recut(boxOf(d)); if (d?.kind === 'rope') throwRope(d.pts); if (d?.kind === 'tap' && tool === 'wand') wand(Math.floor(d.p.x), Math.floor(d.p.y)); else if (d?.kind === 'tap' && d.p.x >= 0 && d.p.y >= 0 && d.p.x < S.w && d.p.y < S.h) pick(d.p.x, d.p.y); } draw();
+  if (d?.kind === 'brush' && d.area) pushPatch(d.old, d.area); if (e.type === 'pointerup') { if (d?.kind === 'box') recut(boxOf(d)); if (d?.kind === 'rope') throwRope(d.pts); if (d?.kind === 'tap' && tool === 'wand') wand(Math.floor(d.p.x), Math.floor(d.p.y)); else if (d?.kind === 'tap' && d.p.x >= 0 && d.p.y >= 0 && d.p.x < S.w && d.p.y < S.h) (part ? pick : tapWho)(d.p.x, d.p.y); } draw();
 };
 view.addEventListener('pointerup', end); view.addEventListener('pointercancel', end);
 view.addEventListener('pointerleave', () => { if (!drag) { mouse = null; draw(); } });
@@ -321,7 +364,8 @@ view.addEventListener('wheel', e => { e.preventDefault(); if (!S) return; fitted
 /* ---------- controls ---------- */
 const NAMES = {pick: 'Select', lasso: 'Lasso', wand: 'Wand', recut: 'Box cut', erase: 'Eraser', keep: 'Restore', pan: 'Move'};
 const HELP = {
-  pick: 'Tap a part to add it. Tap a kept part to remove it.',
+  pick: 'Tap a character to pick just them.',
+  piece: 'Tap a gadget, arm or patch to add it, or to remove it.',
   lasso: 'Draw a rough loop around something. It finds the edges for you.',
   wand: 'Tap a leftover patch to delete that color where it touches.',
   recut: 'Drag a box. The AI cuts that area again, up close.',
@@ -330,13 +374,15 @@ const HELP = {
   pan: 'Drag to move. Two fingers zoom with any tool.'};
 function setTool(t) {
   if (t !== tool) rope = null; tool = t; const asked = !!rope?.mask;
-  all$('[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === t)); $('help').textContent = HELP[t]; $('toolName').textContent = NAMES[t];
-  $('about').hidden = asked && !wide.matches; if (asked) $('help').textContent = 'Slide to adjust the edge, then choose what to do with it.'; $('ropeRow').hidden = !asked; $('sizeRow').hidden = t !== 'erase' && t !== 'keep'; $('tolRow').hidden = t !== 'wand'; $('onlyRow').hidden = t !== 'recut'; draw();
+  all$('[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === t)); $('help').textContent = HELP[t === 'pick' && part ? 'piece' : t]; $('toolName').textContent = NAMES[t];
+  $('about').hidden = asked && !wide.matches; if (asked) $('help').textContent = rope.tap ? 'Tap others to add them, then choose what to do.' : 'Slide to adjust the edge, then choose what to do with it.'; $('snapRow').hidden = asked && !!rope.tap; $('tapInfo').hidden = !(asked && rope.tap); $('pickRow').hidden = t !== 'pick' || asked; $('ropeRow').hidden = !asked; $('sizeRow').hidden = t !== 'erase' && t !== 'keep'; $('tolRow').hidden = t !== 'wand'; $('onlyRow').hidden = t !== 'recut'; draw();
 }
 all$('[data-rope]').forEach(b => b.onclick = () => b.dataset.rope === 'cancel' ? dropRope() : useRope(b.dataset.rope));
 $('guide').onclick = () => $('tour').showModal();
 function setModel(m) { model = m; all$('[data-model]').forEach(b => b.setAttribute('aria-pressed', b.dataset.model === m)); }
-all$('[data-tool]').forEach(b => b.onclick = () => { setTool(b.dataset.tool); if (tool === 'pick' && S && !busy && S.studied !== picId) pick(); });
+all$('[data-tool]').forEach(b => b.onclick = () => { setTool(b.dataset.tool); if (tool === 'pick' && part && S && !busy && S.studied !== picId) pick(); });
+$('whole').onclick = () => setPart(false); $('piece').onclick = () => { setPart(true); if (S && !busy && S.studied !== picId) pick(); };
+$('stick').onclick = () => { sticky = !sticky; store.set('sticky', sticky ? null : '0'); $('stick').setAttribute('aria-pressed', sticky); }; $('stick').setAttribute('aria-pressed', sticky);
 all$('[data-model]').forEach(b => b.onclick = () => { setModel(b.dataset.model); $('sheet').close(); cutAll(); });
 all$('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
 all$('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d) d.close(); }));
@@ -417,6 +463,6 @@ $('check').onclick = async () => {
 /* ---------- start ---------- */
 $('light').checked = store.get('light') === '1';
 if (store.get('trying')) { store.set('trying', null); store.set('light', '1'); $('light').checked = true; say('The last cut did not finish, so light mode is on. You can turn it off under More.', {stay: true}); }
-setModel('auto'); setTool('erase'); showBg(); document.body.dataset.ready = '1';
+setModel('auto'); setTool('pick'); showBg(); document.body.dataset.ready = '1';
 globalThis.claude?.use?.('downloads').then(d => downloads = d, () => {});
 globalThis.claude?.use?.('sample').then(async s => { if (s && (await s.limits()).images) { sample = s; $('ai').hidden = false; } }).catch(() => {});

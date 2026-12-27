@@ -1,5 +1,6 @@
 import * as ort from './ort.js';
-import {keyBackground, keepParts, findBubbles} from './key.js';
+import {keyBackground, keepParts, findBubbles} from './key.js?v=4';
+import {refineEdge, settle, solid} from './edge.js?v=4';
 ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1;
 ort.env.logLevel = 'error';
 let live = null, engine = false;
@@ -98,6 +99,7 @@ function stretch(a, w, h, W, H, z = 1) {
       else { const q = ((v > .5 ? y1 : y0) * w + (u > .5 ? x1 : x0)) * z, i = (y * W + x) * z; for (let k = 0; k < z; k++) o[i + k] = a[q + k]; } } }
   return o;
 }
+function pixels(bmp) { const c = new OffscreenCanvas(bmp.width, bmp.height), g = c.getContext('2d', {willReadFrequently: true}); g.drawImage(bmp, 0, 0); return g.getImageData(0, 0, bmp.width, bmp.height).data; }
 async function look(bmp, name, N, id, stage) {
   const s = await session(name, N, id); self.postMessage({id, stage});
   const {t, r} = prepare(bmp, name, N), out = await s.run({[s.inputNames[0]]: new ort.Tensor('float32', t, [1, 3, N, N])}), p = out[s.outputNames[0]].data.slice();
@@ -111,21 +113,24 @@ const covered = m => { let on = 0; for (let i = 0; i < m.length; i++) if (m[i] >
 // Who is the character, and what belongs to them? Tested on real render requests: manga, comic covers, games, glow.
 async function smart(bmp, size, id) {
   const r = await identify(bmp, size, id), W = bmp.width, H = bmp.height, s = sized(bmp, 1500), b = findBubbles(s.d, s.w, s.h).mask;
+  const g = pixels(bmp), scale = r.scale || 1, glow = r.tint ? new Uint8Array(W * H) : null; if (glow) for (let i = 0; i < glow.length; i++) glow[i] = r.tint[i * 4 + 3] || (r.seam && r.seam[i] > .5) ? 1 : 0; r.seam = null;
+  const e = refineEdge(g, W, H, r.used === 'everything' ? r.mask : settle(g, W, H, r.mask), scale, {frozen: glow}); r.mask = e.mask;
+  if (e.tint) { if (r.tint) { for (let i = 0; i < glow.length; i++) if (!r.tint[i * 4 + 3] && e.tint[i * 4 + 3]) for (let k = 0; k < 4; k++) r.tint[i * 4 + k] = e.tint[i * 4 + k]; } else r.tint = e.tint; }
   if (b) { const m = s.w === W ? b : stretch(b, s.w, s.h, W, H); for (let i = 0; i < r.mask.length; i++) if (m[i] > .3) r.mask[i] = 0; r.cover = covered(r.mask); }
   return r;
 }
 async function identify(bmp, size, id) {
   const W = bmp.width, H = bmp.height, s = sized(bmp, 1500);
-  const finish = (k, a) => { const full = s.w === W ? a : stretch(a, s.w, s.h, W, H), mask = new Uint8Array(W * H); for (let i = 0; i < mask.length; i++) mask[i] = full[i] * 255 + .5;
-    return {mask, tint: s.w === W ? k.tint : stretch(k.tint, s.w, s.h, W, H, 4), cover: covered(mask), used: 'everything'}; };
-  const soft = q => { const mask = enlarge(q.p, q.r, bmp, q.N); return {mask, cover: covered(mask), used: 'character'}; };
+  const finish = (k, a, seam) => { const full = s.w === W ? a : stretch(a, s.w, s.h, W, H), mask = new Uint8Array(W * H); for (let i = 0; i < mask.length; i++) mask[i] = full[i] * 255 + .5;
+    return {mask, tint: s.w === W ? k.tint : stretch(k.tint, s.w, s.h, W, H, 4), cover: covered(mask), used: 'everything', scale: W / s.w, seam: seam && (s.w === W ? seam : stretch(seam, s.w, s.h, W, H))}; };
+  const soft = q => { const mask = enlarge(q.p, q.r, bmp, q.N); return {mask, cover: covered(mask), used: 'character', scale: Math.max(W / q.r.w, H / q.r.h)}; };
   const quick = await look(bmp, 'anime', 640, id, 'looking');
   if (quick.cover > .03) self.postMessage({id, preview: enlarge(quick.p, quick.r, bmp, quick.N)});
   let who = quick;
   if (quick.cover > .03) {
     // Simple background and nothing printed behind the character: this is already the answer.
     const p = answer(quick, s.w, s.h), k = keyBackground(s.d, s.w, s.h, p);
-    if (k.ok) { const q = keepParts(s.d, s.w, s.h, k, p); if (q.dropped < .004) return finish(k, q.a); }
+    if (k.ok) { const q = keepParts(s.d, s.w, s.h, k, p); if (q.dropped < .004) return finish(k, q.a, q.seam); }
   }
   const close = await look(bmp, 'anime', size, id, 'cutting');
   if (close.cover > .03) {
@@ -135,28 +140,93 @@ async function identify(bmp, size, id) {
   else who = null;
   // Monsters, machines and photos the anime model does not know go to the general one.
   const prior = who || await glance(bmp, id), p = who ? answer(who, s.w, s.h) : stretch(prior.p, prior.N, prior.N, s.w, s.h), k = keyBackground(s.d, s.w, s.h, p);
-  if (k.ok) return finish(k, keepParts(s.d, s.w, s.h, k, p).a);
-  return who ? soft(who) : {...await cut(bmp, 'general', size, id), used: 'general'};
+  if (k.ok) { const q = keepParts(s.d, s.w, s.h, k, p); return finish(k, q.a, q.seam); }
+  return who ? soft(who) : {...await cut(bmp, 'general', size, id), used: 'general', scale: Math.max(W, H) / size};
 }
 
 // Tap to select: study the picture once, then answer each tap almost at once.
 let seen = null, tapper = null;
 async function net(name, id) { return ort.InferenceSession.create(await get([`m/sam-${name}.bin`], id, 'sam'), {executionProviders: ['wasm'], enableCpuMemArena: false, enableMemPattern: false}); }
-async function study(bmp, key, id) {
+async function study(bmp, key, id, quiet) {
   if (seen?.key === key) return;
   if (live) { await live.s.release(); live = null; }
   await boot(id); const s = sized(bmp, 1024), n = s.w * s.h, t = new Float32Array(3 * n); for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) t[i + k * n] = s.d[i * 4 + k] / 255;
-  const e = await net('enc', id); self.postMessage({id, stage: 'studying'}); const o = await e.run({[e.inputNames[0]]: new ort.Tensor('float32', t, [1, 3, s.h, s.w])});
+  const e = await net('enc', id); if (!quiet) self.postMessage({id, stage: 'studying'}); const o = await e.run({[e.inputNames[0]]: new ort.Tensor('float32', t, [1, 3, s.h, s.w])});
   seen = {key, emb: o[e.outputNames[0]], w: s.w, h: s.h}; await e.release(); tapper ??= await net('dec', id);
 }
-async function tap(bmp, {x, y, key}, id) {
+async function tap(bmp, {x, y, key, whole}, id) {
   await study(bmp, key, id); const {w, h, emb} = seen, W = bmp.width, H = bmp.height;
   const o = await tapper.run({image_embeddings: emb, batched_point_coords: new ort.Tensor('float32', [x * w, y * h], [1, 1, 1, 2]), batched_point_labels: new ort.Tensor('float32', [1], [1, 1, 1]), orig_im_size: new ort.Tensor('int64', BigInt64Array.from([BigInt(h), BigInt(w)]), [2])});
   const m = o.output_masks.data, q = o.iou_predictions.data, n = w * h, at = Math.min(h - 1, y * h | 0) * w + Math.min(w - 1, x * w | 0); let best = -1, score = -1;
-  for (let i = 0; i < q.length; i++) { let on = 0; for (let j = 0; j < n; j++) if (m[i * n + j] > 0) on++; if (m[i * n + at] > 0 && on < .7 * n && on > 12 && q[i] > score) { score = q[i]; best = i; } }
+  for (let i = 0; i < q.length; i++) { let on = 0; for (let j = 0; j < n; j++) if (m[i * n + j] > 0) on++; if (m[i * n + at] > 0 && on < .7 * n && on > 12 && q[i] + (whole ? 3 * on / n : 0) > score) { score = q[i] + (whole ? 3 * on / n : 0); best = i; } }
   if (best < 0) return {mask: null};
   const p = new Float32Array(n); for (let j = 0; j < n; j++) p[j] = Math.max(0, Math.min(1, m[best * n + j] / 4 + .5));
-  return {mask: enlarge(p, {x: 0, y: 0, w, h}, bmp, w)};
+  return fine(bmp, enlarge(p, {x: 0, y: 0, w, h}, bmp, w), w);
+}
+function fine(bmp, m, w) { const e = refineEdge(pixels(bmp), bmp.width, bmp.height, m, Math.max(1, bmp.width / w)); return {mask: e.mask, tint: e.tint}; }
+// Ask the tapping model: points or box corners in, its three guesses out.
+async function guess(coords, labels) {
+  const {w, h, emb} = seen, z = labels.length, n = w * h, o = await tapper.run({image_embeddings: emb, batched_point_coords: new ort.Tensor('float32', coords, [1, 1, z, 2]), batched_point_labels: new ort.Tensor('float32', labels, [1, 1, z]), orig_im_size: new ort.Tensor('int64', BigInt64Array.from([BigInt(h), BigInt(w)]), [2])});
+  return Array.from(o.iou_predictions.data, (q, k) => ({q, m: o.output_masks.data.subarray(k * n, (k + 1) * n)}));
+}
+// Spots that lie deepest inside a shape, well apart from each other.
+function deepest(on, w, h, count) {
+  const sd = distance(on, w, h), pts = []; for (let k = 0; k < count; k++) { let at = 0; for (let i = 1; i < sd.length; i++) if (sd[i] > sd[at]) at = i; const r = sd[at]; if (r < 2) break; const X = at % w, Y = at / w | 0; pts.push(X, Y);
+    const R = Math.max(8, r * 1.6); for (let y = Math.max(0, Y - R | 0); y < Math.min(h, Y + R); y++) for (let x = Math.max(0, X - R | 0); x < Math.min(w, X + R); x++) if ((x - X) ** 2 + (y - Y) ** 2 < R * R) sd[y * w + x] = -1; }
+  return pts;
+}
+// Box cut: zoom into a small area and cut it again, starting from the outline we already have.
+async function detail(bmp, {mask, box, key}, id) {
+  await study(bmp, key, id); const {w, h} = seen, W = bmp.width, H = bmp.height, n = w * h, base = new Uint8Array(n), x0 = box.x * w / W, y0 = box.y * h / H, x1 = (box.x + box.w) * w / W, y1 = (box.y + box.h) * h / H; let on = 0, all = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const v = mask[Math.min(H - 1, y * H / h | 0) * W + Math.min(W - 1, x * W / w | 0)] > 127 ? 1 : 0; base[y * w + x] = v; if (x >= x0 && x < x1 && y >= y0 && y < y1) { all++; on += v; } }
+  const known = on > .04 * all && on < .97 * all, G = known ? await guess(deepest(base, w, h, 4), Array(deepest(base, w, h, 4).length / 2).fill(1)) : await guess([x0, y0, x1, y1], [2, 3]); let best = null;
+  for (const {q, m} of G) { let a = 0, b = 0, rim = 0, per = 0; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x, v = m[i] > 0; if (known) { if (v && base[i]) a++; if (v || base[i]) b++; } else if (x >= x0 && x < x1 && y >= y0 && y < y1) { if (v) a++; b++; const e = Math.min(x - x0, x1 - x, y - y0, y1 - y) < 4; if (e) { per++; if (v) rim++; } } }
+    const s = known ? a / Math.max(1, b) : q + Math.min(.4, a / Math.max(1, b)) - rim / Math.max(1, per); if (!best || s > best.s) best = {s, m, a}; }
+  if (!best || !best.a) return {mask: null}; if (known && best.s < .3) return {mask: null};
+  const p = new Float32Array(n); for (let i = 0; i < n; i++) p[i] = Math.max(0, Math.min(1, best.m[i] / 4 + .5));
+  const g = pixels(bmp), e = refineEdge(g, W, H, enlarge(p, {x: 0, y: 0, w, h}, bmp, w), Math.max(1, W / w)); return {mask: e.mask, tint: e.tint};
+}
+
+// Who is in the picture? Every character gets a number, so one tap can pick a whole person.
+async function find(rgba, w, h, bx, me, id, grey, name) { // look for people in one cut-out figure on a plain background
+  const N = 416, s = detectors[name] ??= await ort.InferenceSession.create(await get([`m/who-${name}.bin`], id, 'who'), {executionProviders: ['wasm']}), k = Math.min(N / bx.w, N / bx.h), c = new OffscreenCanvas(bx.w, bx.h), d = new ImageData(bx.w, bx.h);
+  for (let y = 0; y < bx.h; y++) for (let x = 0; x < bx.w; x++) { const i = (bx.y + y) * w + bx.x + x, j = (y * bx.w + x) * 4; for (let q = 0; q < 3; q++) d.data[j + q] = me(i) ? rgba[i * 4 + q] : grey; d.data[j + 3] = 255; } c.getContext('2d').putImageData(d, 0, 0);
+  const o = new OffscreenCanvas(N, N), g = o.getContext('2d', {willReadFrequently: true}); g.fillStyle = 'rgb(114,114,114)'; g.fillRect(0, 0, N, N); g.imageSmoothingQuality = 'high'; g.drawImage(c, 0, 0, bx.w * k, bx.h * k);
+  const p = g.getImageData(0, 0, N, N).data, n = N * N, t = new Float32Array(3 * n); for (let i = 0; i < n; i++) { t[i] = p[i * 4 + 2]; t[i + n] = p[i * 4 + 1]; t[i + 2 * n] = p[i * 4]; }
+  const r = (await s.run({[s.inputNames[0]]: new ort.Tensor('float32', t, [1, 3, N, N])}))[s.outputNames[0]].data, out = []; let a = 0;
+  for (const st of [8, 16, 32]) { const m = N / st; for (let y = 0; y < m; y++) for (let x = 0; x < m; x++, a += 85) { const q = r[a + 4] * r[a + 5]; if (q < .17) continue; const W = Math.exp(r[a + 2]) * st / k, H = Math.exp(r[a + 3]) * st / k; out.push({x: bx.x + (r[a] + x) * st / k - W / 2, y: bx.y + (r[a + 1] + y) * st / k - H / 2, w: W, h: H, q}); } }
+  return out;
+}
+const detectors = {}, both = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+async function crowd(bmp, {mask, key}, id) {
+  const {w, h, d} = sized(bmp, 1024), W = bmp.width, H = bmp.height, n = w * h, on = new Uint8Array(n), lab = new Int32Array(n), st = new Int32Array(n), comp = [null]; await boot(id);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) on[y * w + x] = mask[Math.min(H - 1, (y + .5) * H / h | 0) * W + Math.min(W - 1, (x + .5) * W / w | 0)] > 90 ? 1 : 0;
+  for (let s = 0; s < n; s++) { if (!on[s] || lab[s]) continue; const id = comp.length, b = {x: w, y: h, X: 0, Y: 0, n: 0}; let top = 0; st[top++] = s; lab[s] = id;
+    while (top) { const i = st[--top], x = i % w, y = i / w | 0; b.n++; if (x < b.x) b.x = x; if (x > b.X) b.X = x; if (y < b.y) b.y = y; if (y > b.Y) b.Y = y; for (const j of [x ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) if (j >= 0 && j < n && on[j] && !lab[j]) { lab[j] = id; st[top++] = j; } } b.w = b.X - b.x + 1; b.h = b.Y - b.y + 1; comp.push(b); }
+  const who = new Uint8Array(n), big = comp.reduce((m, c) => Math.max(m, c?.n || 0), 0); let count = 0;
+  for (let c = 1; c < comp.length; c++) { const b = comp[c]; if (b.n < Math.max(.004 * n, .04 * big) || count > 200) continue; const me = i => lab[i] === c, P = [];
+    for (const g of [255, 114]) for (const m of ['tiny', 'nano']) P.push(...await find(d, w, h, b, me, id, g, m));
+    P.sort((a, z) => z.q - a.q); let K = []; for (const p of P) if (p.w * p.h > .03 * b.w * b.h && K.every(k => { const o = both(p, k); return o / (p.w * p.h + k.w * k.h - o) < .45; })) K.push(p);
+    if (K.length > 1) K = K.filter(p => p.q >= .38); // splitting one character in two is worse than leaving two together
+    const base = ++count, mark = new Uint8Array(n), ids = [];
+    if (K.length > 1) { await study(bmp, key, id, true); const F = [];
+      for (const p of K) { const x0 = Math.max(0, p.x), y0 = Math.max(0, p.y), x1 = Math.min(w, p.x + p.w), y1 = Math.min(h, p.y + p.h); let best = null;
+        for (const {q, m} of await guess([p.x, p.y, p.x + p.w, p.y + p.h], [2, 3])) { let a = 0, t = 0, f = 0; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x, inn = x >= x0 && x < x1 && y >= y0 && y < y1; if (lab[i] !== c) continue; if (inn) f++; if (m[i] > 0) { t++; if (inn) a++; } } const v = q + Math.min(.6, a / Math.max(1, f)) + a / Math.max(1, t); if (!best || v > best.v) best = {v, a, m: Uint8Array.from(m, (z, i) => z > 0 && lab[i] === c && i % w >= x0 && i % w < x1 && i >= y0 * w && i < y1 * w ? 1 : 0), all: Uint8Array.from(m, (z, i) => z > 0 && lab[i] === c ? 1 : 0)}; }
+        F.push(best); }
+      // Two shapes that mostly overlap are the same person found twice.
+      F.sort((a, z) => z.a - a.a); const G = []; for (const f of F) { if (f.a < .02 * b.n) continue; if (G.every(g => { let o = 0; for (let i = 0; i < n; i++) if (f.m[i] && g.m[i]) o++; return o < .35 * f.a; })) G.push(f); }
+      if (G.length > 1) { G.forEach((f, k) => { f.t = k ? ++count : base; ids.push(f.t); }); for (const f of G) for (let i = 0; i < n; i++) if (f.all[i] && !mark[i] && !G.some(g => g !== f && g.all[i])) mark[i] = f.t; for (const f of G) for (let i = 0; i < n; i++) if (f.m[i]) mark[i] = f.t; } }
+    if (ids.length > 1) { // hair, weapons and cloth between them go to whoever is nearest through the figure
+      // Spreading costs more across a color change, so a dress stays with its owner and the line falls where one drawing ends.
+      const cost = new Float32Array(n).fill(1e9), step = 64, q = Array.from({length: step}, () => []); let open = 0, at = 0; for (let i = 0; i < n; i++) if (mark[i]) { cost[i] = 0; q[0].push(i); open++; }
+      while (open) { const l = q[at % step]; while (l.length) { const i = l.pop(); open--; if ((cost[i] | 0) !== at) continue; const x = i % w; for (const j of [x ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) { if (j < 0 || j >= n || lab[j] !== c || cost[j] === 0) continue; const e = (Math.abs(d[i * 4] - d[j * 4]) + Math.abs(d[i * 4 + 1] - d[j * 4 + 1]) + Math.abs(d[i * 4 + 2] - d[j * 4 + 2])) / 6, v = at + 1 + Math.min(step - 3, e | 0); if (v < cost[j]) { cost[j] = v; mark[j] = mark[i]; q[v % step].push(j); open++; } } } at++; } }
+    for (let i = 0; i < n; i++) if (lab[i] === c) who[i] = mark[i] || base; }
+  // Loose bits such as a floating gadget belong to the closest character.
+  const R = Math.round(Math.max(w, h) * .06); let front = [], far = who.slice(); for (let i = 0; i < n; i++) if (who[i]) front.push(i);
+  for (let s = 0; s < R && front.length; s++) { const nx = []; for (const i of front) { const x = i % w; for (const j of [x ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) if (j >= 0 && j < n && !far[j]) { far[j] = far[i]; nx.push(j); } } front = nx; }
+  const share = new Map(); for (let i = 0; i < n; i++) if (on[i] && !who[i] && far[i]) { const c = lab[i], m = share.get(c) || new Map(); m.set(far[i], (m.get(far[i]) || 0) + 1); share.set(c, m); }
+  for (let i = 0; i < n; i++) if (on[i] && !who[i]) { const m = share.get(lab[i]); if (m) who[i] = [...m].sort((a, z) => z[1] - a[1])[0][0]; }
+  return {who, w, h, count};
 }
 // Lasso: a rough outline goes in, the object inside it comes out.
 let roped = null;
@@ -252,7 +322,8 @@ async function upscale(bmp, mask, kind, f, id) {
   }
   return {rgb: out, mask: om, w: OW, h: OH};
 }
-self.onmessage = async ({data: {id, bmp, model, size, fallback, up, pick, rope}}) => {
+self.onmessage = async ({data: {id, bmp, model, size, fallback, up, pick, rope, zoom, people, polish}}) => {
+  const job = polish ? () => fine(bmp, polish, 1024) : zoom ? () => detail(bmp, zoom, id) : people ? () => crowd(bmp, people, id) : null; if (job) { try { self.postMessage({id, ...await job()}); } catch (e) { self.postMessage({id, error: String(e?.message || e)}); } return bmp.close(); }
   if (rope) { try { const r = await lasso(bmp, rope, id); self.postMessage({id, ...r}, r.mask ? [r.mask.buffer] : []); } catch (e) { self.postMessage({id, error: String(e?.message || e)}); } return bmp.close(); }
   if (pick) { try { const r = pick.only ? (await study(bmp, pick.key, id), {ready: true}) : await tap(bmp, pick, id); self.postMessage({id, ...r}, r.mask ? [r.mask.buffer] : []); } catch (e) { self.postMessage({id, error: String(e?.message || e)}); } return bmp.close(); }
   if (up) {
@@ -264,7 +335,7 @@ self.onmessage = async ({data: {id, bmp, model, size, fallback, up, pick, rope}}
     if (model === 'auto') { const r = await smart(bmp, size, id); return self.postMessage({id, ...r}, [r.mask.buffer]); }
     let used = model, r = await cut(bmp, model, size, id);
     if (fallback && r.cover < .01) { const alt = model === 'anime' ? 'general' : 'anime', q = await cut(bmp, alt, size, id); if (q.cover > r.cover * 2) { r = q; used = alt; } }
-    self.postMessage({id, mask: r.mask, cover: r.cover, used}, [r.mask.buffer]);
+    const e = fine(bmp, settle(pixels(bmp), bmp.width, bmp.height, r.mask), size); self.postMessage({id, mask: e.mask, tint: e.tint, cover: r.cover, used}, [e.mask.buffer]);
   } catch (e) { self.postMessage({id, error: String(e?.message || e)}); }
   bmp.close();
 };
