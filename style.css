@@ -9,8 +9,8 @@ header{display:flex;gap:6px;padding:6px 8px;background:var(--panel)}.grow{flex:1
 header svg{width:22px;height:22px;display:block;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.ico,#undo,#redo{padding:0 9px}
 #bgb{padding:0 10px}#bgb i{display:block;width:24px;height:24px;border-radius:50%;border:2px solid #fff;background:var(--c)}
 main{flex:1;position:relative;overflow:hidden;min-height:0}#view{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
-#empty{position:absolute;inset:0;overflow:auto;display:grid;align-content:center;justify-items:center;gap:8px;padding:16px;text-align:center;background:var(--bg)}
-#empty svg{width:min(100%,430px,55dvh);height:auto;aspect-ratio:6/5;border-radius:4px}#empty h1{font-size:30px;line-height:1.1;margin:10px 0 0}#empty p{margin:0;color:var(--dim)}#empty .primary{padding:0 26px;min-height:50px;font-size:17px;margin:8px 0}.tip{max-width:36ch;font-size:15px}
+#empty{position:absolute;inset:0;overflow:auto;display:flex;flex-direction:column;align-items:center;justify-content:safe center;gap:8px;padding:16px;text-align:center;background:var(--bg)}#empty>*{flex:none}
+#empty svg{width:min(100%,430px,46dvh);height:auto;aspect-ratio:6/5;border-radius:4px}#empty h1{font-size:30px;line-height:1.1;margin:10px 0 0}#empty p{margin:0;color:var(--dim)}#empty .primary{padding:0 26px;min-height:50px;font-size:17px;margin:8px 0}.tip{max-width:36ch;font-size:15px}
 #status{position:absolute;left:12px;right:12px;bottom:12px;margin:auto;width:fit-content;max-width:460px;background:#413e6d;padding:10px 14px;border-radius:3px;font-size:15px;pointer-events:none}progress{display:block;width:100%;margin-top:6px;accent-color:var(--lite)}
 footer{background:var(--panel);padding:6px 8px max(6px,env(safe-area-inset-bottom))}
 #opts{display:flex;align-items:center;gap:12px;min-height:42px;padding:0 4px;font-size:14px}#opts p{margin:0;color:var(--dim);flex:1;line-height:1.25}#opts label:not(.tick){display:flex;align-items:center;gap:8px;flex:1}
