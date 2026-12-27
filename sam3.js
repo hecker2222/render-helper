@@ -40,15 +40,15 @@ const mix = (a, b, f) => { const p = new Float32Array(a.length); for (let i = 0;
 const sizeOf = p => { let n = 0; for (const v of p) if (v > .5) n++; return n; };
 // Taps only ever add to a person: the new answer, what was there before, and the exact piece that was tapped.
 async function ask(points, big, others, was) {
-  if (was) { // the last tap says "not this"
-    const m = big ? await whole(points) : surest(await run(points)), [x, y] = points.at(-1), piece = surest(await run([[x, y, 1]])); let p = mix(was, m.p, Math.min); if (piece.score > .6 && sizeOf(piece.p) < .5 * sizeOf(was)) p = mix(p, piece.p, (a, b) => Math.min(a, 1 - b));
-    if (sizeOf(p) < .3 * sizeOf(was)) p = piece.score > .6 ? mix(was, piece.p, (a, b) => Math.min(a, 1 - b)) : was; return {p, w: m.w, h: m.h, score: m.score, into: -1};
+  if (was) { // take away the tapped piece and nothing else: the surest answer, or the smallest one if that would take most of the person
+    const r = await run([points.at(-1)]), sizes = r.q.map((_, k) => { let n = 0; const m = r.at(k); for (const v of m) if (v > 0) n++; return n || 1e9; }); let k = r.q.indexOf(Math.max(...r.q)); if (sizes[k] > .45 * sizeOf(was)) k = sizes.indexOf(Math.min(...sizes));
+    const piece = pack(r, k, r.q[k]); return {p: mix(was, piece.p, (a, b) => Math.min(a, 1 - b)), w: r.w, h: r.h, score: r.q[k], into: -1};
   }
   if (!big) return {...surest(await run(points)), into: -1};
   const n = await whole(points), piece = surest(n.a), at = (o, x, y) => o.p[Math.min(o.h - 1, Math.floor(y * o.h)) * o.w + Math.min(o.w - 1, Math.floor(x * o.w))]; let best = null;
   for (const [i, o] of (others || []).entries()) { // more of someone already picked, or someone new?
     const m = await whole([...o.pts, ...points]), both = sizeOf(mix(o.p, m.p, Math.min));
-    if ((o.pts.some(([x, y, l]) => l && at(n, x, y) > .5) || m.score > n.score && both > .9 * sizeOf(o.p)) && (!best || m.score > best.score)) best = {p: mix(o.p, m.p, Math.max), w: m.w, h: m.h, score: m.score, into: i};
+    if ((at(o, points[0][0], points[0][1]) > .5 || o.pts.some(([x, y, l]) => l && at(n, x, y) > .5) || m.score > n.score && both > .9 * sizeOf(o.p)) && (!best || m.score > best.score)) best = {p: mix(o.p, m.p, Math.max), w: m.w, h: m.h, score: m.score, into: i};
   }
   if (!best) { const weak = n.score < .4 || sizeOf(n.p) < .003 * n.p.length; return {...(weak ? piece : {p: n.p, w: n.w, h: n.h, score: n.score}), into: -1}; }
   if (piece.score > .6) best.p = mix(best.p, piece.p, Math.max); return best;

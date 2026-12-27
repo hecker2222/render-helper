@@ -69,3 +69,5 @@ aside h2{font-size:15px;margin-bottom:8px}aside section+section{margin-top:14px;
 }
 @media(hover:hover){button:hover:not(:disabled):not([aria-pressed=true]):not(.primary){background:#413d70}nav button:hover:not(:disabled){color:#fff;background:#322f59!important}.primary:hover:not(:disabled){background:#0b78cc}}
 @media(prefers-reduced-motion:reduce){*,::before,::after{animation:none!important;transition:none!important}}
+
+#samRow{margin:2px 0 10px}#samRow[hidden]{display:none}
