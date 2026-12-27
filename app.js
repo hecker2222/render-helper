@@ -15,7 +15,7 @@ function say(text, {stay = false, part} = {}) {
 }
 
 /* ---------- cutting (in a worker, on this device) ---------- */
-const worker = new Worker(new URL('worker.js?v=6', import.meta.url), {type: 'module'}), waiting = new Map();
+const worker = new Worker(new URL('worker.js?v=7', import.meta.url), {type: 'module'}), waiting = new Map();
 let seq = 0;
 const TOTAL = {engine: 14.85e6, model: 44.07e6, max: 64.85e6}, WHAT = {max: 'Downloading the strong model, 65 MB, first time only', engine: 'Getting the cutter ready', model: 'Downloading an AI model, 44 MB, first time only'}; let kind = 'art';
 worker.onmessage = ({data}) => {
@@ -53,8 +53,29 @@ function shapeOf(ids) {
   const other = new Uint8Array(who.length); for (let i = 0; i < who.length; i++) if (who[i] && !ids.has(who[i])) other[i] = 1; let touch = other.includes(1);
   for (let i = 0; i < o.length; i++) { if (!S.auto[i]) continue; const v = s[i * 4 + 3]; o[i] = !touch ? (v ? S.auto[i] : 0) : Math.min(S.auto[i], Math.max(0, Math.min(255, (v - 90) * 4))); } return o;
 }
+/* ---------- SAM 3 (test): tap to take, tap a wrong part to take it away ---------- */
+let sam = null, samOn = false, samPic = 0, samSeq = 0; const samWait = new Map();
+function samSend(msg, move) {
+  if (!sam) { sam = new Worker(new URL('sam3.js?v=1', import.meta.url), {type: 'module'});
+    sam.onerror = e => { for (const w of samWait.values()) w.no(new Error(e.message || 'it could not start')); samWait.clear(); sam = null; samPic = 0; };
+    sam.onmessage = ({data}) => { const w = samWait.get(data.id); if (!w) return; if (data.got) return say(`Downloading SAM 3, ${Math.round(data.of / 1e6)} MB, first time only`, {stay: true, part: data.got / data.of}); if (data.info) { document.body.dataset.sam = JSON.stringify(data.info); return say('Starting SAM 3 on the graphics card', {stay: true}); } if (data.stage) return say('SAM 3 is studying the picture, once per picture', {stay: true}); samWait.delete(data.id); data.error ? w.no(new Error(data.error)) : w.ok(data); }; }
+  return new Promise((ok, no) => { const id = ++samSeq; samWait.set(id, {ok, no}); sam.postMessage({id, ...msg}, move); });
+}
+async function samStudy() { if (samPic === picId) return; const key = picId, bmp = await createImageBitmap(S.src); await samSend({key, bmp}, [bmp]); samPic = key; }
+function samFail(e) { samOn = false; $('sam').checked = false; say('SAM 3 stopped: ' + e.message, {stay: true}); }
+$('sam').onchange = async () => { samOn = $('sam').checked; if (rope?.sam) dropRope(); if (!samOn) return say('Taps use the normal model again.'); if (!navigator.gpu) return samFail(new Error('this browser cannot use the graphics card. Try the newest Chrome or Edge on a PC.'));
+  if (busy) return; setBusy(true); say('Getting SAM 3 ready', {stay: true}); const t = performance.now(); try { if (S) await samStudy(); else await samSend({}); document.body.dataset.samReady = Math.round(performance.now() - t); setTool('pick'); say('SAM 3 is ready. Tap what you want.'); } catch (e) { samFail(e); } finally { setBusy(false); } };
+async function tapSam(x, y) {
+  if (busy) return; const mine = S, t = performance.now(), i = Math.floor(y) * S.w + Math.floor(x), old = rope?.sam ? rope.list : [], P = [x / S.w, y / S.h]; let list;
+  const hit = rope?.mask?.[i] > 128 && old.findIndex(o => o.p[Math.floor(P[1] * o.h) * o.w + Math.floor(P[0] * o.w)] > .5); navigator.vibrate?.(12);
+  if (hit !== false && hit >= 0) list = old.map((o, k) => k === hit ? {pts: [...o.pts, [...P, 0]], big: o.big} : o); else list = [...old, {pts: [[...P, 1]], big: !part}];
+  setBusy(true); try { await samStudy(); if (S !== mine) return;
+    for (const o of list) if (!o.p) Object.assign(o, await samSend({points: o.pts, big: o.big})); const {w, h} = list[0], p = new Float32Array(w * h); for (const o of list) for (let k = 0; k < p.length; k++) if (o.p[k] > p[k]) p[k] = o.p[k];
+    const r = await send({snap: {p, w, h}}, ''); if (S !== mine) return; for (let k = 0; k < r.mask.length; k++) r.mask[k] = Math.min(r.mask[k], S.rgb[k * 4 + 3]); rope = {sam: true, tap: true, list, tint: r.tint}; showRope(r.mask); document.body.dataset.samTap = JSON.stringify({ms: Math.round(performance.now() - t), score: list.at(-1).score, area: list.at(-1).area}); say('');
+  } catch (e) { samFail(e); } finally { setBusy(false); setTool(tool); }
+}
 async function tapWho(x, y) {
-  if (busy) return; const mine = S; if (!S.people) { say('Looking for characters', {stay: true}); await looking; if (S !== mine) return; say(''); }
+  if (busy) return; if (samOn) return tapSam(x, y); const mine = S; if (!S.people) { say('Looking for characters', {stay: true}); await looking; if (S !== mine) return; say(''); }
   const P = S.people, near = () => { if (!P.who) return 0; const cx = x * P.w / S.w | 0, cy = y * P.h / S.h | 0; for (let r = 0; r < 14; r += 2) for (let a = 0; a < 12; a++) { const X = Math.round(cx + Math.cos(a / 2) * r), Y = Math.round(cy + Math.sin(a / 2) * r), v = X >= 0 && Y >= 0 && X < P.w && Y < P.h && P.who[Y * P.w + X]; if (v) return v; } return 0; };
   const id = near(); navigator.vibrate?.(12);
   if (id) { const ids = new Set(rope?.ids); ids.has(id) ? ids.delete(id) : ids.add(id); if (!ids.size && !rope?.extra) return dropRope(); const extra = rope?.extra; rope = {ids, extra, tap: true}; const m = shapeOf(ids); if (extra) for (let i = 0; i < m.length; i++) if (extra[i] > m[i]) m[i] = extra[i]; showRope(m); return setTool(tool); }
@@ -103,6 +124,7 @@ $('snap').oninput = async () => { if (!rope?.mask) return; if (snapping) { again
   try { do { again = false; const mine = rope, r = await askRope({}); if (rope === mine && r.mask) showRope(r.mask); } while (again && rope); } catch (e) { say('Lasso failed: ' + e.message); } finally { snapping = false; } };
 async function useRope(how) {
   if (!rope?.mask || busy) return; const mine = S; let r = rope.mask;
+  if (rope.tint && how !== 'remove') soak(rope.tint, all());
   if (!rope.tap) { setBusy(true); try { const e = await send({polish: r}, ''); if (S !== mine || !rope) return; r = e.mask; if (how !== 'remove') soak(e.tint, all()); } catch {} finally { setBusy(false); } }
   const old = S.mask.slice(), m = S.mask, top = i => Math.min(r[i], S.rgb[i * 4 + 3]);
   for (let i = 0; i < m.length; i++) m[i] = how === 'remove' ? Math.min(m[i], 255 - r[i]) : how === 'add' ? Math.max(m[i], top(i)) : top(i);
@@ -302,6 +324,7 @@ function scene(X, Y, z) {
   boxes.forEach((b, i) => line(() => vg.rect(b.x, b.y, b.w, b.h), i === hot ? '#fff' : '#ffb347'));
   if (rope?.veil) { vg.drawImage(S.src, 0, 0); vg.drawImage(rope.veil, 0, 0); }
   const loop = drag?.kind === 'rope' ? drag.pts : rope?.pts; if (loop) { if (rope?.mask) vg.setLineDash([7 * devicePixelRatio / z, 6 * devicePixelRatio / z]); line(() => { loop.forEach((p, i) => i ? vg.lineTo(p.x, p.y) : vg.moveTo(p.x, p.y)); if (!drag) vg.closePath(); }, '#ffd45c'); vg.setLineDash([]); }
+  if (rope?.sam) for (const o of rope.list) for (const [x, y, l] of o.pts) { const r = 6 * devicePixelRatio / z; vg.beginPath(); vg.arc(x * S.w, y * S.h, r, 0, 7); vg.fillStyle = l ? '#2fd07a' : '#ff5a6e'; vg.fill(); vg.lineWidth = r / 3; vg.strokeStyle = '#fff'; vg.stroke(); }
   if (drag?.kind === 'box') { const b = boxOf(drag); line(() => vg.rect(b.x, b.y, b.w, b.h), '#7fe0cf'); }
   if (mouse && (tool === 'erase' || tool === 'keep')) line(() => vg.arc(mouse.x, mouse.y, brush() / 2, 0, 7), tool === 'keep' ? '#7fe0cf' : '#fff');
   vg.restore();
@@ -356,7 +379,7 @@ view.addEventListener('pointermove', e => {
 const end = e => {
   fingers.delete(e.pointerId); if (pinch) { if (!fingers.size) pinch = null; return; }
   const d = drag; drag = null; if (e.pointerType !== 'mouse') mouse = null;
-  if (d?.kind === 'brush' && d.area) pushPatch(d.old, d.area); if (e.type === 'pointerup') { if (d?.kind === 'box') recut(boxOf(d)); if (d?.kind === 'rope') throwRope(d.pts); if (d?.kind === 'tap' && tool === 'wand') wand(Math.floor(d.p.x), Math.floor(d.p.y)); else if (d?.kind === 'tap' && d.p.x >= 0 && d.p.y >= 0 && d.p.x < S.w && d.p.y < S.h) (part ? pick : tapWho)(d.p.x, d.p.y); } draw();
+  if (d?.kind === 'brush' && d.area) pushPatch(d.old, d.area); if (e.type === 'pointerup') { if (d?.kind === 'box') recut(boxOf(d)); if (d?.kind === 'rope') throwRope(d.pts); if (d?.kind === 'tap' && tool === 'wand') wand(Math.floor(d.p.x), Math.floor(d.p.y)); else if (d?.kind === 'tap' && d.p.x >= 0 && d.p.y >= 0 && d.p.x < S.w && d.p.y < S.h) (samOn ? tapSam : part ? pick : tapWho)(d.p.x, d.p.y); } draw();
 };
 view.addEventListener('pointerup', end); view.addEventListener('pointercancel', end);
 view.addEventListener('pointerleave', () => { if (!drag) { mouse = null; draw(); } });
@@ -376,13 +399,13 @@ const HELP = {
 function setTool(t) {
   if (t !== tool) rope = null; tool = t; const asked = !!rope?.mask;
   all$('[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === t)); $('help').textContent = HELP[t === 'pick' && part ? 'piece' : t]; $('toolName').textContent = NAMES[t];
-  $('about').hidden = asked && !wide.matches; if (asked) $('help').textContent = rope.tap ? 'Tap others to add them, then choose what to do.' : 'Slide to adjust the edge, then choose what to do with it.'; $('snapRow').hidden = asked && !!rope.tap; $('tapInfo').hidden = !(asked && rope.tap); $('pickRow').hidden = t !== 'pick' || asked; $('ropeRow').hidden = !asked; $('sizeRow').hidden = t !== 'erase' && t !== 'keep'; $('tolRow').hidden = t !== 'wand'; $('onlyRow').hidden = t !== 'recut'; draw();
+  $('about').hidden = asked && !wide.matches; if (asked) $('help').textContent = rope.sam ? 'Tap more to add. Tap a wrong part to take it away.' : rope.tap ? 'Tap others to add them, then choose what to do.' : 'Slide to adjust the edge, then choose what to do with it.'; $('snapRow').hidden = asked && !!rope.tap; $('tapInfo').hidden = !(asked && rope.tap); $('tapInfo').textContent = rope?.sam ? 'Tap more to add. Tap a wrong part to take it away.' : 'Tap others to add them.'; $('pickRow').hidden = t !== 'pick' || asked; $('ropeRow').hidden = !asked; $('sizeRow').hidden = t !== 'erase' && t !== 'keep'; $('tolRow').hidden = t !== 'wand'; $('onlyRow').hidden = t !== 'recut'; draw();
 }
 all$('[data-rope]').forEach(b => b.onclick = () => b.dataset.rope === 'cancel' ? dropRope() : useRope(b.dataset.rope));
 $('guide').onclick = () => $('tour').showModal();
 function setModel(m) { model = m; all$('[data-model]').forEach(b => b.setAttribute('aria-pressed', b.dataset.model === m)); }
-all$('[data-tool]').forEach(b => b.onclick = () => { setTool(b.dataset.tool); if (tool === 'pick' && part && S && !busy && S.studied !== picId) pick(); });
-$('whole').onclick = () => setPart(false); $('piece').onclick = () => { setPart(true); if (S && !busy && S.studied !== picId) pick(); };
+all$('[data-tool]').forEach(b => b.onclick = () => { setTool(b.dataset.tool); if (tool === 'pick' && part && !samOn && S && !busy && S.studied !== picId) pick(); });
+$('whole').onclick = () => setPart(false); $('piece').onclick = () => { setPart(true); if (!samOn && S && !busy && S.studied !== picId) pick(); };
 $('stick').onclick = () => { sticky = !sticky; store.set('sticky', sticky ? null : '0'); $('stick').setAttribute('aria-pressed', sticky); }; $('stick').setAttribute('aria-pressed', sticky);
 all$('[data-model]').forEach(b => b.onclick = () => { setModel(b.dataset.model); $('sheet').close(); cutAll(); });
 all$('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());

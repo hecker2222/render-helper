@@ -351,8 +351,8 @@ async function upscale(bmp, mask, kind, f, id) {
   }
   return {rgb: out, mask: om, w: OW, h: OH};
 }
-self.onmessage = async ({data: {id, bmp, model, size, fallback, up, pick, rope, zoom, people, polish}}) => {
-  const job = polish ? () => fine(bmp, polish, 1024) : zoom ? () => detail(bmp, zoom, id) : people ? () => crowd(bmp, people, id) : null; if (job) { try { self.postMessage({id, ...await job()}); } catch (e) { self.postMessage({id, error: String(e?.message || e)}); } return bmp.close(); }
+self.onmessage = async ({data: {id, bmp, model, size, fallback, up, pick, rope, zoom, people, polish, snap}}) => {
+  const job = snap ? () => fine(bmp, enlarge(snap.p, {x: 0, y: 0, w: snap.w, h: snap.h}, bmp, snap.w), snap.w * 1.5) : polish ? () => fine(bmp, polish, 1024) : zoom ? () => detail(bmp, zoom, id) : people ? () => crowd(bmp, people, id) : null; if (job) { try { self.postMessage({id, ...await job()}); } catch (e) { self.postMessage({id, error: String(e?.message || e)}); } return bmp.close(); }
   if (rope) { try { const r = await lasso(bmp, rope, id); self.postMessage({id, ...r}, r.mask ? [r.mask.buffer] : []); } catch (e) { self.postMessage({id, error: String(e?.message || e)}); } return bmp.close(); }
   if (pick) { try { const r = pick.only ? (await study(bmp, pick.key, id), {ready: true}) : await tap(bmp, pick, id); self.postMessage({id, ...r}, r.mask ? [r.mask.buffer] : []); } catch (e) { self.postMessage({id, error: String(e?.message || e)}); } return bmp.close(); }
   if (up) {

@@ -53,6 +53,7 @@
   <section><h2>Cut again</h2><div class="seg"><button data-model="auto">Smart</button><button data-model="general">Character</button><button data-model="anime">Anime</button></div><p>Smart keeps weapons, wings and glow when the background is simple.</p>
   <label class="tick">Light mode: less memory, rougher cuts<input type="checkbox" id="light"></label></section>
   <section><h2>Strong model <i class="tag">Test</i></h2><div class="seg"><button data-model="max">Combined</button><button data-model="maxonly">On its own</button></div><p>For a PC with about 2 GB of free memory. Downloads 65 MB once. Best on color art and photos. On its own it is weak on manga. Tap Smart to go back.</p></section>
+  <section><h2>SAM 3 <i class="tag">Test</i></h2><label class="tick">Use SAM 3 when I tap<input type="checkbox" id="sam"></label><p>For a PC with a graphics card. Downloads about 320 MB once. Tap what you want, and tap a wrong part to take it away. Good for characters who overlap.</p></section>
   <section id="upslot"></section>
   <section id="ai" hidden><h2>AI check</h2><label>What was asked for<textarea id="ask" rows="2" placeholder="Standard render, keep the halo"></textarea></label><button id="check">Check with Claude</button><p>Sends this picture to Claude and uses your own Claude limits.</p></section>
   <section><h2>File</h2><label>File name<input id="name" value="Character_Render"></label><label class="tick">Crop empty space<input type="checkbox" id="crop"></label><label class="tick">Fit Fandom's limits: 8 MB, 5000 px<input type="checkbox" id="cap" checked></label><p id="dims"></p></section>
@@ -73,4 +74,4 @@
   <p class="keys">Undo <kbd>Ctrl Z</kbd> Redo <kbd>Ctrl Y</kbd> Move <kbd>V</kbd> Fit to screen <kbd>0</kbd></p><p>Zoom with two fingers, or the mouse wheel on a PC.</p></dialog>
 <dialog id="report"><button class="x" data-close>Done</button><h2>AI check</h2><p id="sum"></p><div id="issues"></div></dialog>
 <dialog id="saved"><button class="x" data-close>Done</button><h2>Saved</h2><p>It is in your downloads. To put it in your photos, touch and hold the picture and save it.</p><img id="shot" alt="Your finished cutout"></dialog>
-<script src="setup.js"></script><script type="module" src="app.js?v=6"></script></body></html>
+<script src="setup.js"></script><script type="module" src="app.js?v=7"></script></body></html>
