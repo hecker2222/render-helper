@@ -15,7 +15,7 @@ const RAYS = Array.from({length: 12}, (_, k) => [Math.cos(k * Math.PI / 6), Math
 function calm(rgba, w, h) { const o = new Uint8ClampedArray(rgba.length); for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i += 4) { const l = x ? 4 : 0, r = x < w - 1 ? 4 : 0, u = y ? w * 4 : 0, d = y < h - 1 ? w * 4 : 0; for (let k = i; k < i + 3; k++) o[k] = (4 * rgba[k] + 2 * (rgba[k - l] + rgba[k + r] + rgba[k - u] + rgba[k + d]) + rgba[k - l - u] + rgba[k + r - u] + rgba[k - l + d] + rgba[k + r + d]) / 16; } return o; }
 // Half-sure areas inside a character become solid, and faint ghosts outside vanish. Only the outline may be soft.
 export function solid(mask) { const o = new Uint8Array(mask.length); for (let i = 0; i < o.length; i++) o[i] = Math.max(0, Math.min(255, (mask[i] - 127.5) * 3 + 127.5)); return o; }
-export function refineEdge(rgba0, w, h, mask0, scale = 1, {frozen = null, wide = 1} = {}) {
+export function refineEdge(rgba0, w, h, mask0, scale = 1, {frozen = null, wide = 1, fine = null} = {}) {
   const rgba = calm(rgba0, w, h), mask = solid(mask0); if (frozen) for (let i = 0; i < mask.length; i++) if (frozen[i]) mask[i] = mask0[i];
   const n = w * h, D = Math.max(4, Math.min(28, Math.round((3 + 4 * scale) * wide))), on = new Uint8Array(n), off = new Uint8Array(n);
   let any = 0; for (let i = 0; i < n; i++) if (mask[i] > 127) { on[i] = 1; any++; } else off[i] = 1; if (!any || any === n) return {mask, tint: null};
@@ -51,7 +51,7 @@ export function refineEdge(rgba0, w, h, mask0, scale = 1, {frozen = null, wide =
     else { a0[k] = p; sure[k] = .02; } }
   // Let neighbors of the same color agree with each other; across a color jump they do not talk.
   const lap = [-1, 1, -w, w], we = new Float32Array(m * 4); const pull = new Float32Array(m);
-  for (let k = 0; k < m; k++) { const i = band[k], x = i % w; pull[k] = .012 + .3 * Math.pow(Math.min(1, (on[i] ? inn[i] : out[i]) / D), 4); if (frozen && frozen[i]) pull[k] = 50;
+  for (let k = 0; k < m; k++) { const i = band[k], x = i % w; pull[k] = .012 + .3 * Math.pow(Math.min(1, (on[i] ? inn[i] : out[i]) / D), 4); if (frozen && frozen[i]) pull[k] = 50; else if (fine && fine[i]) { pull[k] = Math.max(pull[k], .55); sure[k] *= .4; } // thin details: trust the models over color
     for (let q = 0; q < 4; q++) { const j = i + lap[q]; if (j < 0 || j >= n || (q === 0 && !x) || (q === 1 && x === w - 1)) continue; const d = (rgba[i * 4] - rgba[j * 4]) ** 2 + (rgba[i * 4 + 1] - rgba[j * 4 + 1]) ** 2 + (rgba[i * 4 + 2] - rgba[j * 4 + 2]) ** 2; we[k * 4 + q] = Math.exp(-d / 500) + .004; } }
   for (let it = 0; it < 40; it++) for (let c = 0; c < m; c++) { const k = it & 1 ? m - 1 - c : c, i = band[k]; let s = sure[k] * a0[k] + pull[k] * mask[i] / 255, t = sure[k] + pull[k];
     for (let q = 0; q < 4; q++) { const g = we[k * 4 + q]; if (!g) continue; const j = i + lap[q], b = at[j]; s += g * (b >= 0 ? al[b] : F[j] || on[j] ? 1 : 0); t += g; } al[k] += 1.5 * (s / t - al[k]); if (al[k] < 0) al[k] = 0; else if (al[k] > 1) al[k] = 1; }

@@ -1,6 +1,7 @@
 import * as ort from './ort.js';
-import {keyBackground, keepParts, findBubbles} from './key.js?v=4';
-import {refineEdge, settle, solid} from './edge.js?v=4';
+import {keyBackground, keepParts, findBubbles, grow} from './key.js?v=5';
+import {fuse} from './fuse.js?v=5';
+import {refineEdge, settle, solid} from './edge.js?v=5';
 ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1;
 ort.env.logLevel = 'error';
 let live = null, engine = false;
@@ -114,7 +115,7 @@ const covered = m => { let on = 0; for (let i = 0; i < m.length; i++) if (m[i] >
 async function smart(bmp, size, id) {
   const r = await identify(bmp, size, id), W = bmp.width, H = bmp.height, s = sized(bmp, 1500), b = findBubbles(s.d, s.w, s.h).mask;
   const g = pixels(bmp), scale = r.scale || 1, glow = r.tint ? new Uint8Array(W * H) : null; if (glow) for (let i = 0; i < glow.length; i++) glow[i] = r.tint[i * 4 + 3] || (r.seam && r.seam[i] > .5) ? 1 : 0; r.seam = null;
-  const e = refineEdge(g, W, H, r.used === 'everything' ? r.mask : settle(g, W, H, r.mask), scale, {frozen: glow}); r.mask = e.mask;
+  const e = refineEdge(g, W, H, r.used === 'everything' ? r.mask : settle(g, W, H, r.mask), scale, {frozen: glow, fine: r.fine}); r.fine = null; r.mask = e.mask;
   if (e.tint) { if (r.tint) { for (let i = 0; i < glow.length; i++) if (!r.tint[i * 4 + 3] && e.tint[i * 4 + 3]) for (let k = 0; k < 4; k++) r.tint[i * 4 + k] = e.tint[i * 4 + k]; } else r.tint = e.tint; }
   if (b) { const m = s.w === W ? b : stretch(b, s.w, s.h, W, H); for (let i = 0; i < r.mask.length; i++) if (m[i] > .3) r.mask[i] = 0; r.cover = covered(r.mask); }
   return r;
@@ -132,7 +133,7 @@ async function identify(bmp, size, id) {
     const p = answer(quick, s.w, s.h), k = keyBackground(s.d, s.w, s.h, p);
     if (k.ok) { const q = keepParts(s.d, s.w, s.h, k, p); if (q.dropped < .004) return finish(k, q.a, q.seam); }
   }
-  const close = await look(bmp, 'anime', size, id, 'cutting');
+  const hint = answer(quick, s.w, s.h), close = await look(bmp, 'anime', size, id, 'cutting');
   if (close.cover > .03) {
     const a = answer(quick, close.r.w, close.r.h), {r, p, N} = close; for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) p[(r.y + y) * N + r.x + x] *= Math.max(0, Math.min(1, (a[y * r.w + x] - .04) / .2));
     who = close;
@@ -141,7 +142,19 @@ async function identify(bmp, size, id) {
   // Monsters, machines and photos the anime model does not know go to the general one.
   const prior = who || await glance(bmp, id), p = who ? answer(who, s.w, s.h) : stretch(prior.p, prior.N, prior.N, s.w, s.h), k = keyBackground(s.d, s.w, s.h, p);
   if (k.ok) { const q = keepParts(s.d, s.w, s.h, k, p); return finish(k, q.a, q.seam); }
+  if (who && size > 800) { // busy background: let the second model add what the first one missed
+    const core = solid(enlarge(who.p, who.r, bmp, who.N)); self.postMessage({id, preview: core});
+    try { return await details(bmp, s, p, hint, core, Math.max(W / who.r.w, H / who.r.h), id); } catch {} }
   return who ? soft(who) : {...await cut(bmp, 'general', size, id), used: 'general', scale: Math.max(W, H) / size};
+}
+
+// Five quick looks with the general model: the whole picture, then four overlapping quarters for the finest strands.
+async function details(bmp, s, A, Q, core, scale, id) {
+  const {w, h} = s, W = bmp.width, H = bmp.height, whole = await look(bmp, 'general', 384, id, 'details'), G = stretch(whole.p, 384, 384, w, h), near = new Uint8Array(w * h), sum = new Float32Array(w * h), wt = new Float32Array(w * h), tw = Math.round(w * .62), th = Math.round(h * .62);
+  for (const y0 of [0, h - th]) for (const x0 of [0, w - tw]) { const c = new OffscreenCanvas(tw, th); c.getContext('2d').drawImage(s.c, x0, y0, tw, th, 0, 0, tw, th); const q = stretch((await look(c, 'general', 384, id, 'details')).p, 384, 384, tw, th);
+    for (let y = 0; y < th; y++) { const a = Math.sin(Math.PI * (y + 1) / (th + 1)) ** 2; for (let x = 0; x < tw; x++) { const v = a * Math.sin(Math.PI * (x + 1) / (tw + 1)) ** 2 + .01, i = (y0 + y) * w + x0 + x; sum[i] += q[y * tw + x] * v; wt[i] += v; } } }
+  for (let i = 0; i < near.length; i++) near[i] = G[i] > .35 ? 1 : 0; const by = grow(near, w, h, 4); for (let i = 0; i < G.length; i++) if (by[i]) G[i] = Math.max(G[i], sum[i] / wt[i]);
+  const f = fuse(s.d, w, h, A, G, Q), mask = enlarge(f.F, {x: 0, y: 0, w, h}, bmp, w); return {mask, cover: covered(mask), used: 'details', core, scale, fine: w === W ? f.fine : stretch(f.fine, w, h, W, H, 1).map(v => v > .4 ? 1 : 0)};
 }
 
 // Tap to select: study the picture once, then answer each tap almost at once.
@@ -198,7 +211,7 @@ async function find(rgba, w, h, bx, me, id, grey, name) { // look for people in 
   return out;
 }
 const detectors = {}, both = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
-async function crowd(bmp, {mask, key}, id) {
+async function crowd(bmp, {mask, full, key}, id) {
   const {w, h, d} = sized(bmp, 1024), W = bmp.width, H = bmp.height, n = w * h, on = new Uint8Array(n), lab = new Int32Array(n), st = new Int32Array(n), comp = [null]; await boot(id);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) on[y * w + x] = mask[Math.min(H - 1, (y + .5) * H / h | 0) * W + Math.min(W - 1, (x + .5) * W / w | 0)] > 90 ? 1 : 0;
   for (let s = 0; s < n; s++) { if (!on[s] || lab[s]) continue; const id = comp.length, b = {x: w, y: h, X: 0, Y: 0, n: 0}; let top = 0; st[top++] = s; lab[s] = id;
@@ -207,7 +220,7 @@ async function crowd(bmp, {mask, key}, id) {
   for (let c = 1; c < comp.length; c++) { const b = comp[c]; if (b.n < Math.max(.004 * n, .04 * big) || count > 200) continue; const me = i => lab[i] === c, P = [];
     for (const g of [255, 114]) for (const m of ['tiny', 'nano']) P.push(...await find(d, w, h, b, me, id, g, m));
     P.sort((a, z) => z.q - a.q); let K = []; for (const p of P) if (p.w * p.h > .03 * b.w * b.h && K.every(k => { const o = both(p, k); return o / (p.w * p.h + k.w * k.h - o) < .45; })) K.push(p);
-    if (K.length > 1) K = K.filter(p => p.q >= .38); // splitting one character in two is worse than leaving two together
+    if (K.length > 1) K = K.filter(p => p.q >= .31); // splitting one character in two is worse than leaving two together
     const base = ++count, mark = new Uint8Array(n), ids = [];
     if (K.length > 1) { await study(bmp, key, id, true); const F = [];
       for (const p of K) { const x0 = Math.max(0, p.x), y0 = Math.max(0, p.y), x1 = Math.min(w, p.x + p.w), y1 = Math.min(h, p.y + p.h); let best = null;
@@ -221,6 +234,10 @@ async function crowd(bmp, {mask, key}, id) {
       const cost = new Float32Array(n).fill(1e9), step = 64, q = Array.from({length: step}, () => []); let open = 0, at = 0; for (let i = 0; i < n; i++) if (mark[i]) { cost[i] = 0; q[0].push(i); open++; }
       while (open) { const l = q[at % step]; while (l.length) { const i = l.pop(); open--; if ((cost[i] | 0) !== at) continue; const x = i % w; for (const j of [x ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) { if (j < 0 || j >= n || lab[j] !== c || cost[j] === 0) continue; const e = (Math.abs(d[i * 4] - d[j * 4]) + Math.abs(d[i * 4 + 1] - d[j * 4 + 1]) + Math.abs(d[i * 4 + 2] - d[j * 4 + 2])) / 6, v = at + 1 + Math.min(step - 3, e | 0); if (v < cost[j]) { cost[j] = v; mark[j] = mark[i]; q[v % step].push(j); open++; } } } at++; } }
     for (let i = 0; i < n; i++) if (lab[i] === c) who[i] = mark[i] || base; }
+  if (full) { // people were found on the body alone; now hand them their details, following the picture
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x; on[i] = full[Math.min(H - 1, (y + .5) * H / h | 0) * W + Math.min(W - 1, (x + .5) * W / w | 0)] > 90 ? 1 : 0; if (!on[i]) who[i] = 0; }
+    let f = []; for (let i = 0; i < n; i++) if (who[i]) f.push(i); while (f.length) { const nx = []; for (const i of f) { const x = i % w; for (const j of [x ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) if (j >= 0 && j < n && on[j] && !who[j]) { who[j] = who[i]; nx.push(j); } } f = nx; }
+    lab.fill(0); let id = 0; for (let s = 0; s < n; s++) { if (!on[s] || who[s] || lab[s]) continue; let top = 0; st[top++] = s; lab[s] = ++id; while (top) { const i = st[--top], x = i % w; for (const j of [x ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) if (j >= 0 && j < n && on[j] && !who[j] && !lab[j]) { lab[j] = id; st[top++] = j; } } } }
   // Loose bits such as a floating gadget belong to the closest character.
   const R = Math.round(Math.max(w, h) * .06); let front = [], far = who.slice(); for (let i = 0; i < n; i++) if (who[i]) front.push(i);
   for (let s = 0; s < R && front.length; s++) { const nx = []; for (const i of front) { const x = i % w; for (const j of [x ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) if (j >= 0 && j < n && !far[j]) { far[j] = far[i]; nx.push(j); } } front = nx; }

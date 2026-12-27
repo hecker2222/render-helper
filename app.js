@@ -15,15 +15,15 @@ function say(text, {stay = false, part} = {}) {
 }
 
 /* ---------- cutting (in a worker, on this device) ---------- */
-const worker = new Worker(new URL('worker.js?v=4', import.meta.url), {type: 'module'}), waiting = new Map();
+const worker = new Worker(new URL('worker.js?v=5', import.meta.url), {type: 'module'}), waiting = new Map();
 let seq = 0;
-const TOTAL = {engine: 14.85e6, model: 44.07e6}, WHAT = {engine: 'Getting the cutter ready', model: 'Downloading the AI model, 44 MB, first time only'}; let kind = 'art';
+const TOTAL = {engine: 14.85e6, model: 44.07e6}, WHAT = {engine: 'Getting the cutter ready', model: 'Downloading an AI model, 44 MB, first time only'}; let kind = 'art';
 worker.onmessage = ({data}) => {
   const w = waiting.get(data.id); if (!w) return;
   if (data.tile) w.tile?.(data);
   if (data.tile) return say(w.what, {stay: true, part: data.tile});
   if (data.preview) { w.preview?.(data.preview); return; }
-  if (data.stage) return pace(data.stage === 'cutting' ? 'Taking a closer look' : data.stage === 'looking' ? 'Finding the character' : w.what, data.stage);
+  if (data.stage) return pace(data.stage === 'cutting' ? 'Taking a closer look' : data.stage === 'looking' ? 'Finding the character' : data.stage === 'details' ? 'Adding small details' : w.what, data.stage);
   if (data.got) { if (TOTAL[data.label]) say(WHAT[data.label], {stay: true, part: data.got / TOTAL[data.label]}); return; }
   waiting.delete(data.id); data.error ? w.no(new Error(data.error)) : w.ok(data);
 };
@@ -31,7 +31,7 @@ worker.onerror = e => { for (const w of waiting.values()) w.no(new Error(e.messa
 // A progress bar that knows how long this device took last time.
 let pacer; const began = {};
 function pace(text, stage) {
-  clearInterval(pacer); const t0 = performance.now(), guess = +store.get('t-' + stage) || {looking: 4e3, cutting: 25e3, studying: 12e3}[stage]; began.stage = stage; began.t = t0;
+  clearInterval(pacer); const t0 = performance.now(), guess = +store.get('t-' + stage) || {looking: 4e3, cutting: 25e3, details: 3e3, studying: 12e3}[stage]; began.stage = stage; began.t = t0;
   const tick = () => say(text, {stay: true, part: 1 - Math.exp(-1.6 * (performance.now() - t0) / guess)}); tick(); pacer = setInterval(tick, 250);
 }
 function paced() { clearInterval(pacer); if (began.stage) store.set('t-' + began.stage, Math.round(performance.now() - began.t)); began.stage = null; }
@@ -42,7 +42,7 @@ function soak(tint, r) { if (!tint) return; S.tint ??= new Uint8Array(S.w * S.h 
 /* ---------- tap a character ---------- */
 // Runs quietly after every automatic cut, so a tap answers at once.
 let looking = null;
-function lookForPeople() { const mine = S; S.auto = S.mask.slice(); S.people = null; looking = send({people: {mask: S.auto, key: picId}}, '').then(r => { if (S !== mine) return; S.people = r; document.body.dataset.people = r.count; if (r.count > 1 && !busy && !rope && !drag) { setTool('pick'); setPart(false); say(`${r.count} characters found. Tap the one you want.`); } }).catch(() => { if (S === mine) S.people = {count: 0}; }); }
+function lookForPeople(core) { const mine = S; S.auto = S.mask.slice(); S.people = null; looking = send({people: {mask: core || S.auto, full: core ? S.auto : null, key: picId}}, '').then(r => { if (S !== mine) return; S.people = r; document.body.dataset.people = r.count; if (r.count > 1 && !busy && !rope && !drag) { setTool('pick'); setPart(false); say(`${r.count} characters found. Tap the one you want.`); } }).catch(() => { if (S === mine) S.people = {count: 0}; }); }
 let part = false;
 function setPart(p) { part = p; $('whole').setAttribute('aria-pressed', !p); $('piece').setAttribute('aria-pressed', p); setTool(tool); }
 // One character's area at full size, with a smooth border where two characters touch.
@@ -146,7 +146,7 @@ async function cutAll() {
     const old = S.mask.slice();
     // Show the quick first result at once, then swap in the careful one.
     const r = await runCut(0, 0, S.w, S.h, true, 'Cutting', p => { if (S !== mine) return; S.mask.set(p); S.tint = null; refresh(all()); document.body.dataset.first = Math.round(performance.now() - t); }); if (S !== mine) return;
-    S.tint = r.tint || null; S.mask.set(r.mask); pushPatch(old, all()); refresh(all()); lookForPeople(); if (r.used === 'anime' && model === 'general') setModel('anime');
+    S.tint = r.tint || null; S.mask.set(r.mask); pushPatch(old, all()); refresh(all()); lookForPeople(r.core); if (r.used === 'anime' && model === 'general') setModel('anime');
     const sec = Math.round((performance.now() - t) / 1000); document.body.dataset.cut = JSON.stringify({sec, cover: r.cover, used: r.used});
     say(r.cover < .01 ? 'No character found. Use Lasso and draw around them.' : 'Done. Tap a character to pick just them.');
   } catch (e) { failed(e); } finally { setBusy(false); }

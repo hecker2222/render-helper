@@ -8,14 +8,14 @@ function gauss(a, w, h, s) {
   return o;
 }
 // Grow a yes/no map by r pixels in a square. Shrinking is growing the opposite map.
-function grow(a, w, h, r) {
+export function grow(a, w, h, r) {
   const m = new Uint8Array(a.length), o = new Uint8Array(a.length);
   for (let y = 0; y < h; y++) { const q = y * w; let last = -1e9; for (let x = 0; x < w; x++) { if (a[q + x]) last = x; if (x - last <= r) m[q + x] = 1; } last = 1e9; for (let x = w - 1; x >= 0; x--) { if (a[q + x]) last = x; if (last - x <= r) m[q + x] = 1; } }
   for (let x = 0; x < w; x++) { let last = -1e9; for (let y = 0; y < h; y++) { if (m[y * w + x]) last = y; if (y - last <= r) o[y * w + x] = 1; } last = 1e9; for (let y = h - 1; y >= 0; y--) { if (m[y * w + x]) last = y; if (last - y <= r) o[y * w + x] = 1; } }
   return o;
 }
 const not = a => { const o = new Uint8Array(a.length); for (let i = 0; i < a.length; i++) o[i] = a[i] ? 0 : 1; return o; };
-function regions(a, w, h, eight) {
+export function regions(a, w, h, eight) {
   const lab = new Int32Array(a.length), st = new Int32Array(a.length), list = [null];
   for (let s = 0; s < a.length; s++) { if (!a[s] || lab[s]) continue;
     const id = list.length, px = []; let top = 0; st[top++] = s; lab[s] = id;
