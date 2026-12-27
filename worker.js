@@ -158,6 +158,40 @@ async function tap(bmp, {x, y, key}, id) {
   const p = new Float32Array(n); for (let j = 0; j < n; j++) p[j] = Math.max(0, Math.min(1, m[best * n + j] / 4 + .5));
   return {mask: enlarge(p, {x: 0, y: 0, w, h}, bmp, w)};
 }
+// Lasso: a rough outline goes in, the object inside it comes out.
+let roped = null;
+// Signed distance to the outline in pixels, positive inside.
+function distance(inside, w, h) {
+  const run = want => { const d = new Float32Array(w * h).fill(1e6), D = 1.4142;
+    for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) { if (inside[i] !== want) { d[i] = 0; continue; } let v = d[i];
+      if (x) v = Math.min(v, d[i - 1] + 1); if (y) { v = Math.min(v, d[i - w] + 1); if (x) v = Math.min(v, d[i - w - 1] + D); if (x < w - 1) v = Math.min(v, d[i - w + 1] + D); } d[i] = v; }
+    for (let y = h - 1, i = w * h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--, i--) { let v = d[i];
+      if (x < w - 1) v = Math.min(v, d[i + 1] + 1); if (y < h - 1) { v = Math.min(v, d[i + w] + 1); if (x) v = Math.min(v, d[i + w - 1] + D); if (x < w - 1) v = Math.min(v, d[i + w + 1] + D); } d[i] = v; }
+    return d; };
+  const a = run(1), b = run(0); for (let i = 0; i < a.length; i++) a[i] -= b[i]; return a;
+}
+async function lasso(bmp, {pts, v, key}, id) {
+  if (pts) {
+    await study(bmp, key, id); const {w, h, emb} = seen, n = w * h, P = pts.map(([x, y]) => [Math.max(0, Math.min(1, x)) * w, Math.max(0, Math.min(1, y)) * h]);
+    const c = new OffscreenCanvas(w, h), g = c.getContext('2d', {willReadFrequently: true}); g.beginPath(); P.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath(); g.fill();
+    const d = g.getImageData(0, 0, w, h).data, ins = new Uint8Array(n); let area = 0; for (let i = 0; i < n; i++) if (d[i * 4 + 3] > 127) { ins[i] = 1; area++; }
+    if (area < 30) return {mask: null};
+    const sd = distance(ins, w, h), xs = P.map(p => p[0]), ys = P.map(p => p[1]), box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+    // A few well-spread points deep inside the outline.
+    const deep = [], left = sd.slice(); for (let k = 0; k < 3; k++) { let at = 0; for (let i = 1; i < n; i++) if (left[i] > left[at]) at = i; const r = left[at]; if (r <= 1) break; const X = at % w, Y = at / w | 0; deep.push(X, Y);
+      const R = Math.max(8, r * 1.5); for (let y = Math.max(0, Y - R | 0); y < Math.min(h, Y + R); y++) for (let x = Math.max(0, X - R | 0); x < Math.min(w, X + R); x++) if ((x - X) ** 2 + (y - Y) ** 2 < R * R) left[y * w + x] = -1; }
+    const ask = async more => { const q = [...box, ...more], z = q.length / 2, o = await tapper.run({image_embeddings: emb, batched_point_coords: new ort.Tensor('float32', q, [1, 1, z, 2]), batched_point_labels: new ort.Tensor('float32', [2, 3, ...Array(z - 2).fill(1)], [1, 1, z]), orig_im_size: new ort.Tensor('int64', BigInt64Array.from([BigInt(h), BigInt(w)]), [2])});
+      // Of the model's three guesses, take the one that agrees best with the outline.
+      const m = o.output_masks.data, s = o.iou_predictions.data; let best = 0, score = -9; for (let k = 0; k < s.length; k++) { let a = 0, b = 0; for (let i = 0; i < n; i++) { const on = m[k * n + i] > 0; if (on && ins[i]) a++; if (on || ins[i]) b++; } const q = a / b + .3 * s[k]; if (q > score) { score = q; best = k; } }
+      return m.slice(best * n, (best + 1) * n); };
+    const m = await ask([]), m2 = await ask(deep); for (let i = 0; i < n; i++) m[i] = Math.max(-10, Math.min(10, (m[i] + m2[i]) / 2));
+    roped = {m, sd, w, h, S: Math.max(4, Math.sqrt(area) * .12)};
+  }
+  // v = 0 is exactly the drawn line, v = 1 trusts the recognised object. In between, both have a say.
+  const {m, sd, w, h, S} = roped, p = new Float32Array(w * h), k = v * .7 + (1 - v) * S / 8, reach = 1 + S * .5 * v;
+  for (let i = 0; i < p.length; i++) { const t = Math.max(-1, Math.min(1, sd[i] / S)); let a = Math.max(0, Math.min(1, (v * m[i] + (1 - v) * 8 * t) * k + .5)); if (sd[i] < 0) a *= Math.max(0, Math.min(1, reach + sd[i])); p[i] = a; }
+  return {mask: enlarge(p, {x: 0, y: 0, w, h}, bmp, w)};
+}
 async function cut(bmp, name, N, id) {
   const s = await session(name, N, id); self.postMessage({id, stage: 'cutting'});
   const {t, r} = prepare(bmp, name, N), x = new ort.Tensor('float32', t, [1, 3, N, N]), out = await s.run({[s.inputNames[0]]: x});
@@ -210,7 +244,8 @@ async function upscale(bmp, mask, kind, f, id) {
   }
   return {rgb: out, mask: om, w: OW, h: OH};
 }
-self.onmessage = async ({data: {id, bmp, model, size, fallback, up, pick}}) => {
+self.onmessage = async ({data: {id, bmp, model, size, fallback, up, pick, rope}}) => {
+  if (rope) { try { const r = await lasso(bmp, rope, id); self.postMessage({id, ...r}, r.mask ? [r.mask.buffer] : []); } catch (e) { self.postMessage({id, error: String(e?.message || e)}); } return bmp.close(); }
   if (pick) { try { const r = pick.only ? (await study(bmp, pick.key, id), {ready: true}) : await tap(bmp, pick, id); self.postMessage({id, ...r}, r.mask ? [r.mask.buffer] : []); } catch (e) { self.postMessage({id, error: String(e?.message || e)}); } return bmp.close(); }
   if (up) {
     try { const r = await upscale(bmp, up.mask, up.kind, up.f, id); self.postMessage({id, ...r}, [r.rgb.buffer, r.mask.buffer]); }

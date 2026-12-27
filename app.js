@@ -52,6 +52,30 @@ async function pick(x, y) {
     pushPatch(old, all()); refresh(all()); say(off ? 'Removed. Undo if that was wrong.' : 'Added. Undo if that was wrong.');
   } catch (e) { say('Select failed: ' + e.message, {stay: true}); } finally { paced(); setBusy(false); }
 }
+// Lasso: draw a rough outline, see what was recognised, adjust, then confirm.
+let rope = null;
+const askRope = async o => { const bmp = await createImageBitmap(S.src), id = ++seq; return new Promise((ok, no) => { waiting.set(id, {ok, no, what: 'Finding what you outlined'}); worker.postMessage({id, bmp, rope: {...o, key: picId, v: $('snap').value / 100}}, [bmp]); }); };
+function dropRope() { if (!rope) return; rope = null; setTool(tool); }
+function showRope(mask) {
+  rope.mask = mask; const d = new ImageData(S.w, S.h); for (let i = 0; i < mask.length; i++) { d.data[i * 4] = 27; d.data[i * 4 + 1] = 25; d.data[i * 4 + 2] = 47; d.data[i * 4 + 3] = (255 - mask[i]) * .8; }
+  rope.veil ??= new OffscreenCanvas(S.w, S.h); rope.veil.getContext('2d').putImageData(d, 0, 0); draw();
+}
+async function throwRope(pts) {
+  const xs = pts.map(p => p.x), ys = pts.map(p => p.y); if (pts.length < 4 || (Math.max(...xs) - Math.min(...xs)) * cam.z < 12 || (Math.max(...ys) - Math.min(...ys)) * cam.z < 12) return say('Draw a loop around the thing you want.');
+  const mine = S; setBusy(true); rope = {pts}; say(S.studied === picId ? 'Finding what you outlined' : 'Studying the picture, once per picture', {stay: true}); draw();
+  try { const r = await askRope({pts: pts.map(p => [p.x / S.w, p.y / S.h])}); if (S !== mine) return; S.studied = picId;
+    if (!r.mask) { rope = null; return say('That outline was too small. Try again.'); }
+    showRope(r.mask); say('');
+  } catch (e) { rope = null; say('Lasso failed: ' + e.message, {stay: true}); } finally { paced(); setBusy(false); setTool(tool); }
+}
+let snapping = false, again = false;
+$('snap').oninput = async () => { if (!rope?.mask) return; if (snapping) { again = true; return; } snapping = true;
+  try { do { again = false; const mine = rope, r = await askRope({}); if (rope === mine && r.mask) showRope(r.mask); } while (again && rope); } catch (e) { say('Lasso failed: ' + e.message); } finally { snapping = false; } };
+function useRope(how) {
+  if (!rope?.mask || busy) return; const r = rope.mask, old = S.mask.slice(), m = S.mask, top = i => Math.min(r[i], S.rgb[i * 4 + 3]);
+  for (let i = 0; i < m.length; i++) m[i] = how === 'remove' ? Math.min(m[i], 255 - r[i]) : how === 'add' ? Math.max(m[i], top(i)) : top(i);
+  dropRope(); pushPatch(old, all()); refresh(all()); say({only: 'Kept only that.', add: 'Added.', remove: 'Removed.'}[how] + ' Undo if that was wrong.');
+}
 async function runUp(f, what, tile) {
   // Bleed the character's own colors outward over the old background, so the upscaler has no dark rim to exaggerate.
   let from = S.src;
@@ -61,7 +85,7 @@ async function runUp(f, what, tile) {
   return new Promise((ok, no) => { waiting.set(id, {ok, no, what, tile}); worker.postMessage({id, bmp, up: {mask, kind, f}}, [bmp, mask.buffer]); });
 }
 async function upscale(f) {
-  if (!S || busy) return; const mine = S, t = performance.now(); setBusy(true); say('Getting the upscaler ready', {stay: true});
+  if (!S || busy) return; dropRope(); const mine = S, t = performance.now(); setBusy(true); say('Getting the upscaler ready', {stay: true});
   try {
     const x = await runUp(f, f === 1 ? 'Cleaning up' : `Upscaling ${f}x. Big pictures can take a few minutes.`, d => { if (S !== mine) return; S.over ??= new OffscreenCanvas(S.w * f, S.h * f); S.over.getContext('2d').putImageData(new ImageData(d.bit, d.w, d.h), d.x, d.y); draw(); }); if (S !== mine) return;
     const src = new OffscreenCanvas(x.w, x.h), rgb = new Uint8ClampedArray(x.rgb.buffer); src.getContext('2d', {willReadFrequently: true}).putImageData(new ImageData(rgb, x.w, x.h), 0, 0);
@@ -84,7 +108,7 @@ function failed(e) {
   else say('The cut failed: ' + e.message, {stay: true});
 }
 async function cutAll() {
-  if (!S || busy) return;
+  if (!S || busy) return; dropRope();
   const mine = S, t = performance.now(); setBusy(true); say('Cutting', {stay: true});
   try {
     const old = S.mask.slice();
@@ -92,7 +116,7 @@ async function cutAll() {
     const r = await runCut(0, 0, S.w, S.h, true, 'Cutting', p => { if (S !== mine) return; S.mask.set(p); S.tint = null; refresh(all()); document.body.dataset.first = Math.round(performance.now() - t); }); if (S !== mine) return;
     S.tint = r.tint || null; S.mask.set(r.mask); pushPatch(old, all()); refresh(all()); if (r.used === 'anime' && model === 'general') setModel('anime');
     const sec = Math.round((performance.now() - t) / 1000); document.body.dataset.cut = JSON.stringify({sec, cover: r.cover, used: r.used});
-    say(r.cover < .01 ? 'No character found. Use Re-cut and drag a box around them.' : `Done in ${sec} s. Something missing? Use Select and tap it.`);
+    say(r.cover < .01 ? 'No character found. Use Lasso and draw around them.' : `Done in ${sec} s. Something missing? Use Select and tap it.`);
   } catch (e) { failed(e); } finally { setBusy(false); }
 }
 async function recut(b) {
@@ -111,7 +135,7 @@ async function recut(b) {
 function setPicture(w, h, src, rgb, mask) {
   const cut = new OffscreenCanvas(w, h), marks = new OffscreenCanvas(w, h);
   picId++; S = {w, h, src, orig: src, rgb, mask, cut, cg: cut.getContext('2d'), marks, mg: marks.getContext('2d')};
-  undo = []; redo = []; boxes = []; $('dims').textContent = `${w} x ${h} px.`;
+  undo = []; redo = []; boxes = []; dropRope(); $('dims').textContent = `${w} x ${h} px.`;
 }
 async function load(blob, name) {
   if (busy) return; let bmp;
@@ -168,14 +192,14 @@ function pushPatch(old, r0) {
   syncUndo();
 }
 function swap(from, to) {
-  if (busy || drag) return;
+  if (busy || drag) return; if (rope) return dropRope();
   const p = from.pop(); if (!p) return;
   const cur = new Uint8Array(p.d.length), {r} = p;
   for (let y = 0; y < r.h; y++) { const q = (r.y + y) * S.w + r.x; cur.set(S.mask.subarray(q, q + r.w), y * r.w); S.mask.set(p.d.subarray(y * r.w, (y + 1) * r.w), q); }
   to.push({r, d: cur}); refresh(r); syncUndo();
 }
 function syncUndo() { $('undo').disabled = !undo.length; $('redo').disabled = !redo.length; }
-function edit(fn) { if (!S || busy) return; const old = S.mask.slice(); const n = fn(old); pushPatch(old, all()); refresh(all()); return n; }
+function edit(fn) { if (!S || busy) return; dropRope(); const old = S.mask.slice(); const n = fn(old); pushPatch(old, all()); refresh(all()); return n; }
 
 function trim() {
   edit(old => { const {w: W, h: H, mask: m} = S;
@@ -184,7 +208,7 @@ function trim() {
       m[i] = Math.min(old[i], x ? old[i - 1] : 255, x < W - 1 ? old[i + 1] : 255, y ? old[i - W] : 255, y < H - 1 ? old[i + W] : 255); } });
 }
 // Pushes half-cut areas to fully gone or fully kept, leaving a thin soft edge.
-function haze() { edit(old => { const m = S.mask; for (let i = 0; i < m.length; i++) m[i] = Math.max(0, Math.min(255, (old[i] - 128) * 3 + 128)); }); say('Haze cleared. Use Keep if part of the character went with it.'); }
+function haze() { edit(old => { const m = S.mask; for (let i = 0; i < m.length; i++) m[i] = Math.max(0, Math.min(255, (old[i] - 128) * 3 + 128)); }); say('Haze cleared. Use Restore if part of the character went with it.'); }
 function specks() {
   const n = edit(old => { const {w: W, h: H, mask: m} = S, lab = new Int32Array(m.length), st = new Int32Array(m.length), size = [0];
     for (let s = 0; s < m.length; s++) { if (m[s] < 20 || lab[s]) continue;
@@ -227,9 +251,12 @@ function draw() { if (!queued) { queued = true; requestAnimationFrame(paint); } 
 function scene(X, Y, z) {
   const b = BGS[bgi]; vg.fillStyle = b === 'check' ? checker : b; vg.fillRect(X, Y, S.w * z, S.h * z);
   vg.save(); vg.translate(X, Y); vg.scale(z, z); vg.imageSmoothingEnabled = z < 4; vg.imageSmoothingQuality = 'high';
-  showOrig ? vg.drawImage(S.orig, 0, 0, S.w, S.h) : vg.drawImage(S.cut, 0, 0); if (S.over && !showOrig) vg.drawImage(S.over, 0, 0, S.w, S.h); // finished tiles, shown as they arrive if ($('half').checked && !showOrig) vg.drawImage(S.marks, 0, 0);
+  showOrig ? vg.drawImage(S.orig, 0, 0, S.w, S.h) : vg.drawImage(S.cut, 0, 0); if (S.over && !showOrig) vg.drawImage(S.over, 0, 0, S.w, S.h); // finished tiles, shown as they arrive
+  if ($('half').checked && !showOrig) vg.drawImage(S.marks, 0, 0);
   const line = (fn, col = '#fff') => { for (const [w, c] of [[4, '#000'], [2, col]]) { vg.lineWidth = w * devicePixelRatio / z; vg.strokeStyle = c; vg.beginPath(); fn(); vg.stroke(); } };
   boxes.forEach((b, i) => line(() => vg.rect(b.x, b.y, b.w, b.h), i === hot ? '#fff' : '#ffb347'));
+  if (rope?.veil) { vg.drawImage(S.src, 0, 0); vg.drawImage(rope.veil, 0, 0); }
+  const loop = drag?.kind === 'rope' ? drag.pts : rope?.pts; if (loop) { if (rope?.mask) vg.setLineDash([7 * devicePixelRatio / z, 6 * devicePixelRatio / z]); line(() => { loop.forEach((p, i) => i ? vg.lineTo(p.x, p.y) : vg.moveTo(p.x, p.y)); if (!drag) vg.closePath(); }, '#ffd45c'); vg.setLineDash([]); }
   if (drag?.kind === 'box') { const b = boxOf(drag); line(() => vg.rect(b.x, b.y, b.w, b.h), '#7fe0cf'); }
   if (mouse && (tool === 'erase' || tool === 'keep')) line(() => vg.arc(mouse.x, mouse.y, brush() / 2, 0, 7), tool === 'keep' ? '#7fe0cf' : '#fff');
   vg.restore();
@@ -244,8 +271,9 @@ function paint() {
     vg.save(); vg.beginPath(); vg.roundRect(X, m, L, L, 14 * d); vg.fillStyle = '#26292a'; vg.fill(); vg.lineWidth = 4 * d; vg.strokeStyle = '#fff'; vg.stroke(); vg.clip(); scene(X + L / 2 - mouse.x * z, m + L / 2 - mouse.y * z, z); vg.restore();
   }
 }
-function fit() { if (!S) return; const W = stage.clientWidth, H = stage.clientHeight; cam.z = Math.min((W - 20) / S.w, (H - 20) / S.h, 3); cam.x = (W - S.w * cam.z) / 2; cam.y = (H - S.h * cam.z) / 2; draw(); }
-function focusOn(b) { const W = stage.clientWidth, H = stage.clientHeight; cam.z = Math.min(W / b.w / 1.6, H / b.h / 1.6, 8); cam.x = W / 2 - (b.x + b.w / 2) * cam.z; cam.y = H / 2 - (b.y + b.h / 2) * cam.z; draw(); }
+let fitted = true;
+function fit() { if (!S) return; fitted = true; const W = stage.clientWidth, H = stage.clientHeight; cam.z = Math.min((W - 20) / S.w, (H - 20) / S.h, 3); cam.x = (W - S.w * cam.z) / 2; cam.y = (H - S.h * cam.z) / 2; draw(); }
+function focusOn(b) { fitted = false; const W = stage.clientWidth, H = stage.clientHeight; cam.z = Math.min(W / b.w / 1.6, H / b.h / 1.6, 8); cam.x = W / 2 - (b.x + b.w / 2) * cam.z; cam.y = H / 2 - (b.y + b.h / 2) * cam.z; draw(); }
 const at = e => { const r = view.getBoundingClientRect(); return {x: (e.clientX - r.left - cam.x) / cam.z, y: (e.clientY - r.top - cam.y) / cam.z}; };
 const boxOf = d => clip({x: Math.min(d.a.x, d.b.x), y: Math.min(d.a.y, d.b.y), w: Math.abs(d.a.x - d.b.x), h: Math.abs(d.a.y - d.b.y)});
 
@@ -261,33 +289,48 @@ view.addEventListener('pointerdown', e => {
   }
   if (fingers.size > 2 || pinch) return;
   const p = at(e), touch = e.pointerType !== 'mouse'; mouse = p;
-  if (tool === 'pan' || e.button === 1) drag = {kind: 'pan', sx: e.clientX - cam.x, sy: e.clientY - cam.y};
+  if (tool === 'pan' || e.button === 1) { e.preventDefault(); drag = {kind: 'pan', sx: e.clientX - cam.x, sy: e.clientY - cam.y}; }
   else if (busy || e.button) return;
   else if (tool === 'recut') drag = {kind: 'box', a: p, b: p};
+  else if (tool === 'lasso') { rope = null; setTool(tool); drag = {kind: 'rope', pts: [p]}; }
   else if (tool === 'wand' || tool === 'pick') drag = {kind: 'tap', p};
   else { drag = {kind: 'brush', last: p, old: S.mask.slice(), touch}; dab(p.x, p.y, p.x, p.y); }
 });
 view.addEventListener('pointermove', e => {
   if (!S) return; if (fingers.has(e.pointerId)) fingers.set(e.pointerId, {x: e.clientX, y: e.clientY});
-  if (pinch) { if (fingers.size < 2) return; const p = pair(), c = pinch.cam, z = Math.max(.02, Math.min(32, c.z * p.d / pinch.d)); cam = {z, x: p.x - (pinch.x - c.x) / c.z * z, y: p.y - (pinch.y - c.y) / c.z * z}; return draw(); }
+  if (pinch) { if (fingers.size < 2) return; fitted = false; const p = pair(), c = pinch.cam, z = Math.max(.02, Math.min(32, c.z * p.d / pinch.d)); cam = {z, x: p.x - (pinch.x - c.x) / c.z * z, y: p.y - (pinch.y - c.y) / c.z * z}; return draw(); }
   mouse = at(e);
-  if (drag?.kind === 'pan') { cam.x = e.clientX - drag.sx; cam.y = e.clientY - drag.sy; }
+  if (drag?.kind === 'pan') { fitted = false; cam.x = e.clientX - drag.sx; cam.y = e.clientY - drag.sy; }
   else if (drag?.kind === 'box') drag.b = mouse;
+  else if (drag?.kind === 'rope') { const l = drag.pts.at(-1); if (Math.hypot(l.x - mouse.x, l.y - mouse.y) * cam.z > 3) drag.pts.push(mouse); }
   else if (drag?.kind === 'brush') { dab(drag.last.x, drag.last.y, mouse.x, mouse.y); drag.last = mouse; }
   draw();
 });
 const end = e => {
   fingers.delete(e.pointerId); if (pinch) { if (!fingers.size) pinch = null; return; }
   const d = drag; drag = null; if (e.pointerType !== 'mouse') mouse = null;
-  if (d?.kind === 'brush' && d.area) pushPatch(d.old, d.area); if (e.type === 'pointerup') { if (d?.kind === 'box') recut(boxOf(d)); if (d?.kind === 'tap' && tool === 'wand') wand(Math.floor(d.p.x), Math.floor(d.p.y)); else if (d?.kind === 'tap' && d.p.x >= 0 && d.p.y >= 0 && d.p.x < S.w && d.p.y < S.h) pick(d.p.x, d.p.y); } draw();
+  if (d?.kind === 'brush' && d.area) pushPatch(d.old, d.area); if (e.type === 'pointerup') { if (d?.kind === 'box') recut(boxOf(d)); if (d?.kind === 'rope') throwRope(d.pts); if (d?.kind === 'tap' && tool === 'wand') wand(Math.floor(d.p.x), Math.floor(d.p.y)); else if (d?.kind === 'tap' && d.p.x >= 0 && d.p.y >= 0 && d.p.x < S.w && d.p.y < S.h) pick(d.p.x, d.p.y); } draw();
 };
 view.addEventListener('pointerup', end); view.addEventListener('pointercancel', end);
 view.addEventListener('pointerleave', () => { if (!drag) { mouse = null; draw(); } });
-view.addEventListener('wheel', e => { e.preventDefault(); if (!S) return; const p = at(e), z = Math.max(.02, Math.min(32, cam.z * Math.exp(-e.deltaY * .0015))); cam.x += p.x * (cam.z - z); cam.y += p.y * (cam.z - z); cam.z = z; draw(); }, {passive: false});
+view.addEventListener('wheel', e => { e.preventDefault(); if (!S) return; fitted = false; const p = at(e), z = Math.max(.02, Math.min(32, cam.z * Math.exp(-e.deltaY * .0015))); cam.x += p.x * (cam.z - z); cam.y += p.y * (cam.z - z); cam.z = z; draw(); }, {passive: false});
 
 /* ---------- controls ---------- */
-const HELP = {pick: 'Tap a part to add it. Tap a kept part to remove it.', erase: '', keep: '', wand: 'Tap a leftover patch to erase that color.', recut: 'Drag a box to cut it up close.', pan: 'Drag to move. Two fingers zoom with any tool.'};
-function setTool(t) { tool = t; all$('[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === t)); $('help').textContent = HELP[t]; $('help').hidden = !HELP[t]; $('sizeRow').hidden = t !== 'erase' && t !== 'keep'; $('tolRow').hidden = t !== 'wand'; $('onlyRow').hidden = t !== 'recut'; draw(); }
+const HELP = {
+  pick: 'Tap a part to add it. Tap a kept part to remove it.',
+  lasso: 'Draw a rough loop around something. It finds the edges for you.',
+  wand: 'Tap a leftover patch to delete that color where it touches.',
+  recut: 'Drag a box. The AI cuts that area again, up close.',
+  erase: 'Paint over anything to make it transparent.',
+  keep: 'Paint to bring the original picture back.',
+  pan: 'Drag to move. Two fingers zoom with any tool.'};
+function setTool(t) {
+  if (t !== tool) rope = null; tool = t; const asked = !!rope?.mask;
+  all$('[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === t)); $('help').textContent = HELP[t];
+  $('help').hidden = asked; $('ropeRow').hidden = !asked; $('sizeRow').hidden = t !== 'erase' && t !== 'keep'; $('tolRow').hidden = t !== 'wand'; $('onlyRow').hidden = t !== 'recut'; draw();
+}
+all$('[data-rope]').forEach(b => b.onclick = () => b.dataset.rope === 'cancel' ? dropRope() : useRope(b.dataset.rope));
+$('guide').onclick = () => $('tour').showModal();
 function setModel(m) { model = m; all$('[data-model]').forEach(b => b.setAttribute('aria-pressed', b.dataset.model === m)); }
 all$('[data-tool]').forEach(b => b.onclick = () => { setTool(b.dataset.tool); if (tool === 'pick' && S && !busy && S.studied !== picId) pick(); });
 all$('[data-model]').forEach(b => b.onclick = () => { setModel(b.dataset.model); $('sheet').close(); cutAll(); });
@@ -311,8 +354,10 @@ $('file').onchange = e => { const f = e.target.files[0]; if (f) load(f, f.name);
 addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) load(f, f.name); });
 addEventListener('paste', e => { const f = [...e.clipboardData.files].find(f => f.type.startsWith('image/')); if (f) { e.preventDefault(); load(f); } });
 addEventListener('keydown', e => { if (e.target.matches('textarea,#name') || document.querySelector('dialog[open]')) return; const k = e.key.toLowerCase();
-  if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); e.shiftKey ? swap(redo, undo) : swap(undo, redo); } else if (!e.ctrlKey && !e.metaKey) { const t = {e: 'erase', k: 'keep', w: 'wand', r: 'recut', v: 'pan', s: 'pick'}[k]; if (t) setTool(t); else if (k === '0') fit(); } });
-let was = 0; new ResizeObserver(() => { const w = stage.clientWidth; w !== was && !drag ? fit() : draw(); was = w; }).observe(stage);
+  if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); e.shiftKey ? swap(redo, undo) : swap(undo, redo); } else if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); swap(redo, undo); }
+  else if (rope && k === 'escape') dropRope(); else if (rope?.mask && k === 'enter' && !e.target.matches('button')) useRope('only');
+  else if (!e.ctrlKey && !e.metaKey) { const t = {s: 'pick', l: 'lasso', w: 'wand', b: 'recut', e: 'erase', r: 'keep', v: 'pan'}[k]; if (t) setTool(t); else if (k === '0') fit(); } });
+let was = 0; new ResizeObserver(() => { const w = stage.clientWidth; (w !== was || fitted) && !drag ? fit() : draw(); was = w; }).observe(stage);
 
 /* ---------- saving ---------- */
 async function png() {
@@ -330,6 +375,7 @@ async function png() {
 }
 let shotUrl;
 $('save').onclick = async () => {
+  if (rope) return say('Finish the Lasso first: choose Keep only, Add, Remove or Cancel.');
   const data = await png(), filename = ($('name').value.trim().replace(/[\\/:*?"<>|#[\]{}]+/g, '').replace(/\s+/g, '_').replace(/\.png$/i, '') || 'Render') + '.png';
   if (downloads) { try { await downloads.save({filename, data}); return say(`Saved ${filename}, ${data.note}`); } catch {} }
   URL.revokeObjectURL(shotUrl); shotUrl = URL.createObjectURL(data);

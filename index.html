@@ -36,10 +36,12 @@
     <label id="sizeRow">Brush <input type="range" id="size" min="6" max="120" value="32"></label>
     <label id="tolRow" hidden>Color match <input type="range" id="tol" min="2" max="120" value="28"></label>
     <label id="onlyRow" class="tick" hidden><input type="checkbox" id="only"> Keep only this box</label>
+    <div id="ropeRow" hidden><label>My line <input type="range" id="snap" min="0" max="100" value="85" aria-label="How closely to follow the object instead of your line"> Object</label>
+      <div class="grid four"><button data-rope="only" class="primary">Keep only</button><button data-rope="add">Add</button><button data-rope="remove">Remove</button><button data-rope="cancel">Cancel</button></div></div>
     <p id="help"></p>
   </div>
   <nav aria-label="Tools">
-    <button data-tool="pick">Select</button><button data-tool="erase">Erase</button><button data-tool="keep">Keep</button><button data-tool="wand">Color</button><button data-tool="recut">Re-cut</button><button id="upb" class="up" disabled>Upscale</button>
+    <button data-tool="pick" title="Tap a part to add or remove it (S)">Select</button><button data-tool="lasso" title="Draw a rough loop, it finds the object (L)">Lasso</button><button data-tool="wand" title="Delete one color where you tap (W)">Magic wand</button><button data-tool="recut" title="Drag a box to cut that area again (B)">Box cut</button><button data-tool="erase" title="Paint to make transparent (E)">Eraser</button><button data-tool="keep" title="Paint to bring the original back (R)">Restore</button><button id="upb" class="up" disabled title="Make the picture larger or cleaner">Upscale</button><button id="guide" title="What each tool does">Guide</button>
   </nav>
 </footer>
 <dialog id="sheet"><button class="x" data-close>Done</button>
@@ -56,6 +58,15 @@
   <div class="steps"><button data-f="1"><b>Clean, same size</b><span></span></button><button data-f="2"><b>2x larger</b><span></span></button><button data-f="4"><b>4x larger</b><span></span></button></div>
   <button id="unup" hidden>Go back to before upscaling</button>
   <p>Colors are locked to the original. Fine detail such as eyes and small text is estimated, so compare with the eye button. Uses no tokens.</p></dialog>
+<dialog id="tour"><button class="x" data-close>Done</button><h2>What each tool does</h2>
+  <dl><dt>Select <kbd>S</kbd></dt><dd>Tap one part, such as an arm or a sword. It is added, or removed if it was already kept.</dd>
+  <dt>Lasso <kbd>L</kbd></dt><dd>Draw a rough loop around a character or object. Slide toward <b>Object</b> to follow what was recognized, or toward <b>My line</b> to follow your drawing. Then choose Keep only, Add or Remove.</dd>
+  <dt>Magic wand <kbd>W</kbd></dt><dd>Tap a leftover patch to delete that color. Color match sets how similar the color has to be.</dd>
+  <dt>Box cut <kbd>B</kbd></dt><dd>Drag a box and the AI cuts that area again, up close. Good for hands, hair and small characters.</dd>
+  <dt>Eraser <kbd>E</kbd></dt><dd>A brush that makes things transparent.</dd>
+  <dt>Restore <kbd>R</kbd></dt><dd>A brush that brings the original picture back.</dd>
+  <dt>Upscale</dt><dd>Makes the picture 2x or 4x larger, or cleans it at the same size.</dd></dl>
+  <p>Undo <kbd>Ctrl Z</kbd> Redo <kbd>Ctrl Y</kbd> Move <kbd>V</kbd> Fit to screen <kbd>0</kbd></p><p>Zoom with two fingers or the mouse wheel.</p></dialog>
 <dialog id="report"><button class="x" data-close>Done</button><h2>AI check</h2><p id="sum"></p><div id="issues"></div></dialog>
 <dialog id="saved"><button class="x" data-close>Done</button><h2>Save the picture</h2><p>Touch and hold the picture, then save it to your phone. On a computer, right-click it.</p><img id="shot" alt="Your finished cutout"></dialog>
 <script src="setup.js"></script><script type="module" src="app.js"></script></body></html>
