@@ -68,11 +68,15 @@ function wave(p) { if (p) fx = {kind: 'wait', t: performance.now(), ms: 1e9, x: 
 function lookForPeople(core) { const mine = S; S.auto = S.ready.slice(); S.people = null; return looking = send({people: {mask: core || S.auto, full: core ? S.auto : null, key: S.id}}, '', null, {quiet: () => {}}).then(r => { if (S !== mine) return; S.people = r; document.body.dataset.people = r.count; if (S.lift && S.lift.version === S.version) { const m = personAt(S.lift.x, S.lift.y); if (m && r.count > 1) { let less = 0, all = 0; for (let i = 0; i < m.length; i += 7) { if (S.mask[i] > 128) { all++; if (m[i] < 128) less++; } } if (less > .1 * all) { if (performance.now() - S.lift.t < 2500) better(S.lift, m, S.readyTint); else if (S.lift.how === 'new') say('These are two characters. To keep one, choose New and tap them.'); } } } }).catch(e => { if (S === mine) { S.people = {count: 0}; document.body.dataset.people = 'failed ' + e.message; } }); }
 function prepare() {
   // If the phone kills this page mid-way, the flag survives and the next visit starts in light mode.
+  const mine = S, guess = new Promise(ok => S.gotGuess = ok), studied = new Promise(ok => S.gotStudy = ok); let done = null; const go = () => done ||= ready(mine);
+  // SAM 3 needs the graphics card for itself, so then this only starts when a tool asks for it.
+  S.steps = {get guess() { go(); return guess; }, get studied() { go(); return studied; }, get done() { return go(); }}; if (!samOn) go();
+}
+function ready(mine) {
   store.set('trying', '1');
-  const mine = S, t = performance.now(); let shown = false; S.steps = {}; const strong = STRONG[model] ? model : null;
-  S.steps.guess = new Promise(ok => S.gotGuess = ok); S.steps.studied = new Promise(ok => S.gotStudy = ok);
+  const t = performance.now(); let shown = false; const strong = STRONG[model] ? model : null;
   const quiet = (text, k) => { if (S === mine && (wanted || (!S.guess && k < .98))) { shown = true; say(text, {stay: true, part: k}); } };
-  S.steps.done = send({ready: {key: S.id, size: $('light').checked ? 768 : 1024, strong, mix: $('mix').checked}}, '', null, {quiet, preview: d => { if (S !== mine) return; if (d.guess) { S.guess = d.guess; S.cover = d.cover; document.body.dataset.guess = Math.round(performance.now() - t); if (shown) { shown = false; say(''); } S.gotGuess(); } if (d.studied) { S.studied = S.id; document.body.dataset.studied = Math.round(performance.now() - t); S.gotStudy(); } }}).then(r => {
+  return send({ready: {key: S.id, size: $('light').checked ? 768 : 1024, strong, mix: $('mix').checked}}, '', null, {quiet, preview: d => { if (S !== mine) return; if (d.guess) { S.guess = d.guess; S.cover = d.cover; document.body.dataset.guess = Math.round(performance.now() - t); if (shown) { shown = false; say(''); } S.gotGuess(); } if (d.studied) { S.studied = S.id; document.body.dataset.studied = Math.round(performance.now() - t); S.gotStudy(); } }}).then(r => {
     store.set('trying', null); if (S !== mine || r.stale) return; S.ready = r.mask; S.readyTint = r.tint || null; S.gotGuess(); S.gotStudy(); document.body.dataset.cut = JSON.stringify({sec: Math.round((performance.now() - t) / 100) / 10, cover: r.cover, used: r.used}); if (shown) say('');
     if (S.lift && S.lift.version === S.version) { const m = partOf(S.ready, S.lift.x, S.lift.y); if (m) better(S.lift, m, S.readyTint); } return lookForPeople(r.core);
   }).catch(e => { store.set('trying', null); if (S !== mine) return; S.gotGuess(); S.gotStudy(); S.broken = e; if (strong) { failed(e); return prepare(); } say('The cutter could not start: ' + e.message, {stay: true}); });
@@ -127,7 +131,8 @@ function samSend(msg, move) {
     sam.onmessage = ({data}) => { const w = samWait.get(data.id); if (!w) return; if (data.got) return say(`Downloading SAM 3, ${Math.round(data.of / 1e6)} MB, first time only`, {stay: true, part: data.got / data.of}); if (data.info) { document.body.dataset.sam = JSON.stringify(data.info); return say('Starting SAM 3 on the graphics card', {stay: true}); } if (data.stage) return say('SAM 3 is studying the picture. The first time can take a minute', {stay: true}); samWait.delete(data.id); data.error ? w.no(new Error(data.error)) : w.ok(data); }; }
   return new Promise((ok, no) => { const id = ++samSeq; samWait.set(id, {ok, no}); sam.postMessage({id, ...msg}, move); });
 }
-async function samStudy() { if (samPic === S.id) return; const key = S.id, bmp = await createImageBitmap(S.src); await samSend({key, bmp}, [bmp]); samPic = key; }
+let samWork = null;
+function samStudy() { const key = S.id, src = S.src; if (samPic === key) return Promise.resolve(); if (samWork?.key === key) return samWork.p; const p = (async () => { const bmp = await createImageBitmap(src); await samSend({key, bmp}, [bmp]); samPic = key; })().finally(() => { if (samWork?.key === key) samWork = null; }); samWork = {key, p}; return p; }
 function samFail(e) { samOn = false; pickModule(model); say('SAM 3 stopped: ' + e.message, {stay: true}); }
 async function samStart() { if (!navigator.gpu) return samFail(new Error('this browser cannot use the graphics card. Try the newest Chrome or Edge on a PC.')); samOn = true; setBusy(true); say('Getting SAM 3 ready', {stay: true}); const t = performance.now(); try { if (S) await samStudy(); else await samSend({}); document.body.dataset.samReady = Math.round(performance.now() - t); say('SAM 3 is ready. Tap or draw over what you want.'); } catch (e) { samFail(e); } finally { setBusy(false); } }
 function shrunken(m, w, h) { const p = new Float32Array(w * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) p[y * w + x] = m[Math.min(S.h - 1, (y + .5) * S.h / h | 0) * S.w + Math.min(S.w - 1, (x + .5) * S.w / w | 0)] / 255; return p; }
@@ -172,7 +177,7 @@ async function upscale(f) {
     document.body.dataset.up = JSON.stringify({sec: Math.round((performance.now() - t) / 1000), w: x.w, h: x.h}); say(`Done: ${x.w} x ${x.h} px. Tap the eye to compare.`);
   } catch (e) { mine.over = null; draw(); say(/memory|alloc|range/i.test(e.message) ? 'This device ran out of memory. Try a smaller step.' : 'Upscaling failed: ' + e.message, {stay: true}); } finally { setBusy(false); }
 }
-function setBusy(b) { busy = b; for (const id of ['upb', 'trim', 'specks', 'haze', 'save', 'check', 'orig']) $(id).disabled = b || !S; if (S?.fresh) $('save').disabled = true; upInfo(); all$('[data-module]').forEach(x => x.disabled = b); $('autoAll').disabled = b || !S; syncUndo(); }
+function setBusy(b) { busy = b; if (!b && later) setTimeout(() => { if (busy || !later) return; const l = later; later = null; load(...l); }); for (const id of ['upb', 'trim', 'specks', 'haze', 'save', 'check', 'orig']) $(id).disabled = b || !S; if (S?.fresh) $('save').disabled = true; upInfo(); all$('[data-module]').forEach(x => x.disabled = b); $('autoAll').disabled = b || !S; syncUndo(); }
 function failed(e) {
   if (STRONG[model]) { const n = STRONG[model]; setModel('auto'); return say(/memory|alloc|range|abort/i.test(e.message) ? `Not enough free memory for ${n}. Close other tabs and try again. Back to the normal cutter for now.` : `${n} stopped, so the normal cutter is back: ` + e.message, {stay: true}); }
   if (!$('light').checked && /memory|alloc|range|abort/i.test(e.message)) { $('light').checked = true; store.set('light', '1'); say('This device ran out of memory. Light mode is now on, so please cut again.', {stay: true}); }
@@ -210,8 +215,9 @@ function setPicture(w, h, src, rgb, mask) {
   picId++; S = {id: picId, version: 0, w, h, src, orig: src, rgb, mask, cut, cg: cut.getContext('2d'), marks, mg: marks.getContext('2d')};
   undo = []; redo = []; boxes = []; dropRope(); delete document.body.dataset.people; $('dims').textContent = `${w} x ${h} px.`;
 }
+let later = null;
 async function load(blob, name) {
-  if (busy) return; let bmp;
+  if (busy) { later = [blob, name]; return say('Opening your picture as soon as this step is done', {stay: true}); } let bmp;
   try { bmp = await createImageBitmap(blob); } catch { return say('This file is not a picture this browser can read.', {stay: true}); }
   let w = bmp.width, h = bmp.height; const k = Math.min(1, Math.sqrt(16.7e6 / (w * h))), shrunk = k < 1;
   if (shrunk) { w = Math.floor(w * k); h = Math.floor(h * k); }
@@ -436,7 +442,7 @@ function setModel(m) { model = m; samOn = false; pickModule(m); }
 all$('[data-tool]').forEach(b => b.onclick = () => setTool(b.dataset.tool));
 $('whole').onclick = () => setPart(false); $('piece').onclick = () => setPart(true);
 $('stick').onclick = () => { sticky = !sticky; store.set('sticky', sticky ? null : '0'); $('stick').setAttribute('aria-pressed', sticky); }; $('stick').setAttribute('aria-pressed', sticky);
-all$('[data-module]').forEach(b => b.onclick = async () => { const m = b.dataset.module; if (busy) return; if (m !== 'toon' && m !== 'max') $('sheet').close(); else $('sheet').close(); if (m === 'sam') { model = 'auto'; pickModule('sam'); return samStart(); } const same = model === m && !samOn, wasSam = samOn; setModel(m); if (!same && !(wasSam && m === 'auto')) again2(); });
+all$('[data-module]').forEach(b => b.onclick = async () => { const m = b.dataset.module; if (busy) return; if (m !== 'toon' && m !== 'max') $('sheet').close(); else $('sheet').close(); if (m === 'sam') { model = 'auto'; pickModule('sam'); return samStart(); } const same = model === m && !samOn, wasSam = samOn; setModel(m); if (wasSam && m === 'auto') S?.steps?.done; else if (!same) again2(); });
 $('mix').onchange = () => { if (STRONG[model]) again2(); };
 all$('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
 all$('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d) d.close(); }));
