@@ -1,7 +1,7 @@
 const $ = id => document.getElementById(id), all$ = q => document.querySelectorAll(q);
 const view = $('view'), vg = view.getContext('2d'), stage = $('stage');
 const wide = matchMedia('(min-width:900px)');
-let S = null, tool = 'pick', model = 'auto', picId = 0, bgi = 0;
+let S = null, tool = 'pan', model = 'auto', picId = 0, bgi = 0;
 let cam = {x: 0, y: 0, z: 1}, mouse = null, drag = null, showOrig = false, busy = false, boxes = [], hot = -1, undo = [], redo = [], sample = null, downloads = null;
 const BGS = ['check', '#ff00e6', '#ffffff', '#000000'];
 const store = {get(k) { try { return localStorage.getItem('rh-' + k); } catch { return null; } }, set(k, v) { try { v === null ? localStorage.removeItem('rh-' + k) : localStorage.setItem('rh-' + k, v); } catch {} }};
@@ -15,7 +15,7 @@ function say(text, {stay = false, part} = {}) {
 }
 
 /* ---------- cutting (in a worker, on this device) ---------- */
-const worker = new Worker(new URL('worker.js?v=11', import.meta.url), {type: 'module'}), waiting = new Map();
+const worker = new Worker(new URL('worker.js?v=12', import.meta.url), {type: 'module'}), waiting = new Map();
 let seq = 0;
 const TOTAL = {engine: 14.85e6, engineg: 28.75e6, model: 44.07e6, max: 64.85e6, sam: 13.92e6, toon: 492.4e6}, WHAT = {engineg: 'Getting the cutter ready', sam: 'Getting the cutter ready', toon: 'Downloading ToonOut, 492 MB, first time only', max: 'Downloading the strong model, 65 MB, first time only', engine: 'Getting the cutter ready', model: 'Downloading an AI model, 44 MB, first time only'}; let kind = 'art';
 worker.onmessage = ({data}) => {
@@ -42,9 +42,11 @@ const send = async (job, what, area, more) => { const bmp = await (area ? create
 function soak(tint, r) { if (!tint) return; S.tint ??= new Uint8Array(S.w * S.h * 4); for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) { const j = (y * r.w + x) * 4; if (!tint[j + 3]) continue; const i = ((r.y + y) * S.w + r.x + x) * 4; for (let k = 0; k < 4; k++) S.tint[i + k] = tint[j + k]; } }
 
 /* ---------- selecting: every tool finds an area, and New, Add or Remove says what happens to it ---------- */
-let op = 'new', part = false, looking = null; const SELECT = ['pick', 'pen', 'lasso', 'wand', 'recut'];
-let ghost = false, meant = false; // the faded original, shown once Add is chosen on purpose
-function setOp(o, chosen) { op = o; meant = !!chosen; ghost = o === 'add' && meant; all$('[data-op]').forEach(b => b.setAttribute('aria-pressed', b.dataset.op === o)); view.dataset.mode = o; if (S) setTool(tool); }
+let op = 'new', part = false, main = null, smartly = store.get('hand') !== '1'; // main: erase or restore, by recognition or by hand
+function setOp(o) { op = o; if (S) setTool(tool); }
+const tidy = () => { all$('[data-op]').forEach(b => b.setAttribute('aria-pressed', b.dataset.op === op)); view.dataset.mode = op; };
+// Erase and Restore, the two big buttons. Pressing the active one puts it away.
+function setMain(m) { if (!S) return; if (!m) { setTool('pan'); return; } op = m === 'restore' ? 'add' : 'take'; setTool(smartly ? 'pen' : 'brush', m); }
 function setPart(p) { part = p; $('whole').setAttribute('aria-pressed', !p); $('piece').setAttribute('aria-pressed', p); setTool(tool); }
 // Shift adds and Alt or the right button removes, as in Photoshop.
 const opOf = e => e.button === 2 || e.altKey ? 'take' : e.shiftKey ? 'add' : op;
@@ -52,20 +54,27 @@ function blend(base, r, how) { const o = new Uint8Array(base.length), {rgb} = S;
 function apply(r, how, at, tint) {
   const old = S.mask.slice(), fresh = S.fresh, base = fresh && how !== 'take' ? new Uint8Array(old.length) : old; if (tint && how !== 'take') { if (how === 'new' || fresh) S.tint = null; soak(tint, all()); }
   S.mask.set(blend(base, r, how)); S.fresh = false; S.version = (S.version || 0) + 1; pushPatch(old, all(), fresh); refresh(all()); setBusy(busy); navigator.vibrate?.(12);
-  if (how === 'new' || fresh) split(at, how === 'take' ? r : null); else flash(r, how); if (fresh || how === 'new') setOp(how === 'take' ? 'take' : 'add'); return {base, version: S.version, how};
+  if (how === 'new' || fresh) split(at); else flash(r, how); return {base, version: S.version, how};
 }
-// Swap in better edges later without a new undo step, unless something else was changed meanwhile.
+// Used by the Lasso slider, and to finish the edge of what was just picked.
 function better(done, r, tint) { if (!S || S.version !== done.version) return false; if (tint && done.how !== 'take') soak(tint, all()); S.mask.set(blend(done.base, r, done.how)); refresh(all()); return true; }
 
 /* ---------- the split: the character lifts, the background clears away from the finger ---------- */
-let fx = null; const calmly = matchMedia('(prefers-reduced-motion:reduce)');
+let fx = null, scanning = null; const calmly = matchMedia('(prefers-reduced-motion:reduce)');
 function silhouette(alpha, tone) { const k = Math.min(1, 420 / Math.max(S.w, S.h)), w = Math.max(1, S.w * k | 0), h = Math.max(1, S.h * k | 0), d = new ImageData(w, h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = (y * w + x) * 4; d.data[i] = tone[0]; d.data[i + 1] = tone[1]; d.data[i + 2] = tone[2]; d.data[i + 3] = alpha[Math.min(S.h - 1, (y + .5) / k | 0) * S.w + Math.min(S.w - 1, (x + .5) / k | 0)]; } const c = new OffscreenCanvas(w, h); c.getContext('2d').putImageData(d, 0, 0); return c; }
 function split(at) { if (calmly.matches) return; const g = silhouette(S.mask, [255, 255, 255]), b = new OffscreenCanvas(g.width, g.height), q = b.getContext('2d'); q.filter = 'blur(5px)'; for (let i = 0; i < 3; i++) q.drawImage(g, 0, 0); const x = at?.x ?? S.w / 2, y = at?.y ?? S.h / 2; fx = {kind: 'split', t: performance.now(), ms: 620, x, y, glow: b, far: Math.max(Math.hypot(x, y), Math.hypot(S.w - x, y), Math.hypot(x, S.h - y), Math.hypot(S.w - x, S.h - y))}; draw(); }
-function flash(r, how) { if (calmly.matches) return; fx = {kind: 'flash', t: performance.now(), ms: 420, img: silhouette(r, how === 'add' ? [96, 200, 255] : [255, 90, 110])}; draw(); }
+function flash(r, how) { if (calmly.matches) return; fx = {kind: 'flash', t: performance.now(), ms: 420, img: silhouette(r, how === 'add' ? [80, 220, 130] : [255, 90, 110])}; draw(); }
+// The scan: a bright line sweeps over the picture until the cut is ready, then the background drops away.
+function scan(on) { scanning = on ? performance.now() : null; document.body.classList.toggle('scan', !!on); draw(); }
+function sweep(z) {
+  const s = (performance.now() - scanning) / 1300, up = Math.floor(s) % 2, e = s % 1, k = e < .5 ? 2 * e * e : 1 - (2 - 2 * e) ** 2 / 2, y = (up ? 1 - k : k) * S.h, tail = S.h * .28 * Math.sin(Math.PI * e), d = devicePixelRatio / z;
+  vg.fillStyle = 'rgba(20,18,45,.28)'; vg.fillRect(0, 0, S.w, S.h); const a = up ? y : y - tail, g = vg.createLinearGradient(0, a, 0, a + tail); g.addColorStop(up ? 0 : 1, 'rgba(120,205,255,.55)'); g.addColorStop(up ? 1 : 0, 'rgba(120,205,255,0)');
+  vg.save(); vg.beginPath(); vg.rect(0, 0, S.w, S.h); vg.clip(); vg.globalCompositeOperation = 'lighter'; vg.fillStyle = g; vg.fillRect(0, a, S.w, tail); vg.fillStyle = 'rgba(190,232,255,.95)'; vg.fillRect(0, y - 1.5 * d, S.w, 3 * d); vg.restore();
+}
 function wave(p) { if (p) fx = {kind: 'wait', t: performance.now(), ms: 1e9, x: p.x, y: p.y}; else if (fx?.kind === 'wait') fx = null; draw(); }
 
 /* ---------- quiet preparation, so a tap answers at once ---------- */
-function lookForPeople(core) { const mine = S; S.auto = S.ready.slice(); S.people = null; return looking = send({people: {mask: core || S.auto, full: core ? S.auto : null, key: S.id}}, '', null, {quiet: () => {}}).then(r => { if (S !== mine) return; S.people = r; document.body.dataset.people = r.count; if (S.lift && S.lift.version === S.version) { const m = personAt(S.lift.x, S.lift.y); if (m && r.count > 1) { let less = 0, all = 0; for (let i = 0; i < m.length; i += 7) { if (S.mask[i] > 128) { all++; if (m[i] < 128) less++; } } if (less > .1 * all) { if (performance.now() - S.lift.t < 2500) better(S.lift, m, S.readyTint); else if (S.lift.how === 'new') say('These are two characters. To keep one, choose New and tap them.'); } } } }).catch(e => { if (S === mine) { S.people = {count: 0}; document.body.dataset.people = 'failed ' + e.message; } }); }
+function lookForPeople(core) { const mine = S; S.auto = S.ready.slice(); S.people = null; return send({people: {mask: core || S.auto, full: core ? S.auto : null, key: S.id}}, '', null, {quiet: () => {}}).then(r => { if (S !== mine) return; S.people = r; document.body.dataset.people = r.count; $('one').hidden = !(r.count > 1); }).catch(e => { if (S === mine) { S.people = {count: 0}; document.body.dataset.people = 'failed ' + e.message; } }); }
 function prepare() {
   // If the phone kills this page mid-way, the flag survives and the next visit starts in light mode.
   const mine = S, guess = new Promise(ok => S.gotGuess = ok), studied = new Promise(ok => S.gotStudy = ok); let done = null; const go = () => done ||= ready(mine);
@@ -78,7 +87,7 @@ function ready(mine) {
   const quiet = (text, k) => { if (S === mine && (wanted || (!S.guess && k < .98))) { shown = true; say(text, {stay: true, part: k}); } };
   return send({ready: {key: S.id, size: $('light').checked ? 768 : 1024, strong, mix: $('mix').checked}}, '', null, {quiet, preview: d => { if (S !== mine) return; if (d.guess) { S.guess = d.guess; S.cover = d.cover; document.body.dataset.guess = Math.round(performance.now() - t); if (shown) { shown = false; say(''); } S.gotGuess(); } if (d.studied) { S.studied = S.id; document.body.dataset.studied = Math.round(performance.now() - t); S.gotStudy(); } }}).then(r => {
     store.set('trying', null); if (S !== mine || r.stale) return; S.ready = r.mask; S.gaveUp = !!r.gaveUp; S.readyTint = r.tint || null; S.gotGuess(); S.gotStudy(); document.body.dataset.cut = JSON.stringify({sec: Math.round((performance.now() - t) / 100) / 10, cover: r.cover, used: r.used}); if (shown) say('');
-    if (S.lift && S.lift.version === S.version) { const m = partOf(S.ready, S.lift.x, S.lift.y); if (m) better(S.lift, m, S.readyTint); } return lookForPeople(r.core);
+    lookForPeople(r.core);
   }).catch(e => { store.set('trying', null); if (S !== mine) return; S.gotGuess(); S.gotStudy(); S.broken = e; if (strong) { failed(e); return prepare(); } say('The cutter could not start: ' + e.message, {stay: true}); });
 }
 let wanted = 0;
@@ -91,16 +100,16 @@ function partOf(m, x, y) {
   if (n < tot * .02) return null; const o = new Uint8Array(m.length); for (let b = 0, i = 0; b < S.h; b++) { const Y = Math.min(h - 1, b * k | 0) * w; for (let a = 0; a < S.w; a++, i++) { if (!m[i]) continue; const X = Math.min(w - 1, a * k | 0), j = Y + X; if (on[j] === 2 || (X && on[j - 1] === 2) || (X < w - 1 && on[j + 1] === 2) || (Y && on[j - w] === 2) || (Y < (h - 1) * w && on[j + w] === 2)) o[i] = m[i]; } } return o;
 }
 function personAt(x, y) { const P = S.people; if (!P?.who) return null; const cx = x * P.w / S.w | 0, cy = y * P.h / S.h | 0; for (let r = 0; r < 14; r += 2) for (let a = 0; a < 12; a++) { const X = Math.round(cx + Math.cos(a / 2) * r), Y = Math.round(cy + Math.sin(a / 2) * r), v = X >= 0 && Y >= 0 && X < P.w && Y < P.h && P.who[Y * P.w + X]; if (v) return shapeOf(new Set([v])); } return null; }
-async function press(x, y, how) {
+async function press(x, y, how, piece = part) {
   if (busy) return; const mine = S, t = performance.now(), at = {x, y}, note = () => { document.body.dataset.tap = JSON.stringify({ms: Math.round(performance.now() - t), op: how}); };
-  if (samOn) return pressSam([[x / S.w, y / S.h, 1]], how, at, !part && how !== 'take');
-  const whole = !part && (how !== 'take' || (S.people?.count || 0) > 1 || S.fresh);
+  if (samOn) return pressSam([[x / S.w, y / S.h, 1]], how, at, !piece && how !== 'take');
+  const whole = !piece && (how !== 'take' || (S.people?.count || 0) > 1 || S.fresh);
   if (whole) { // a known figure: no waiting
     if (!S.guess && !S.ready) { wanted++; wave(at); await S.steps?.guess; wave(); wanted--; if (S !== mine) return; }
-    const m = personAt(x, y) || (S.ready ? partOf(S.ready, x, y) : S.guess && partOf(S.guess, x, y)); if (m) { const d = apply(m, how, at, S.ready && S.readyTint); if (!S.people) S.lift = {...d, x, y, t: performance.now()}; say(''); return note(); } }
+    const m = personAt(x, y) || (S.ready ? partOf(S.ready, x, y) : S.guess && partOf(S.guess, x, y)); if (m) { apply(m, how, at, S.ready && S.readyTint); say(''); if (how === 'new') setTool('pan'); return note(); } }
   // Something else: ask for whatever is under the finger.
   wanted++; wave(at); setBusy(true);
-  try { if (S.studied !== S.id) await S.steps?.studied; const r = await send({pick: {x: x / S.w, y: y / S.h, key: S.id, whole}}, '', null, {quiet: () => {}}); if (S !== mine) return; wave(); if (!r.mask) return say('Nothing clear there. Draw over it with the Pen instead.'); if (how === 'take') glowToo(r.mask); apply(r.mask, how, at, r.tint); note(); }
+  try { if (S.studied !== S.id) await S.steps?.studied; const r = await send({pick: {x: x / S.w, y: y / S.h, key: S.id, whole}}, '', null, {quiet: () => {}}); if (S !== mine) return; wave(); if (!r.mask) return say('Nothing clear there. Draw over it, or switch to Manual.'); if (how === 'take') glowToo(r.mask); apply(r.mask, how, at, r.tint); note(); }
   catch (e) { say('Select failed: ' + e.message, {stay: true}); } finally { wanted--; wave(); setBusy(false); }
 }
 // Removing a glowing thing takes its glow with it.
@@ -108,13 +117,13 @@ function glowToo(r) { const R = Math.max(4, Math.round(Math.max(S.w, S.h) * .02)
 // Pen: scribble over something, or circle it. Either way the object is recognized.
 async function penned(pts, how) {
   if (busy || !pts.length) return; const mine = S, z = cam.z, a = pts[0], b = pts.at(-1), xs = pts.map(p => p.x), ys = pts.map(p => p.y), w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys), at = {x: (Math.max(...xs) + Math.min(...xs)) / 2, y: (Math.max(...ys) + Math.min(...ys)) / 2}; let area = 0; pts.forEach((p, i) => { const q = pts[(i + 1) % pts.length]; area += p.x * q.y - q.x * p.y; }); area = Math.abs(area / 2);
-  if (Math.max(w, h) * z < 8) return press(a.x, a.y, how); const loop = Math.hypot(a.x - b.x, a.y - b.y) < .3 * Math.max(w, h) && area > .35 * w * h, P = pts.map(p => [p.x / S.w, p.y / S.h]);
+  if (Math.max(w, h) * z < 8) return press(a.x, a.y, how, true); const loop = Math.hypot(a.x - b.x, a.y - b.y) < .3 * Math.max(w, h) && area > .35 * w * h, P = pts.map(p => [p.x / S.w, p.y / S.h]);
   if (samOn) { const n = loop ? [[at.x / S.w, at.y / S.h, 1]] : Array.from({length: Math.min(6, pts.length)}, (_, i, k = Math.min(6, pts.length)) => [...P[Math.round(i * (P.length - 1) / Math.max(1, k - 1))], 1]); return pressSam(n, how, at, false); }
-  trail = pts; wave(at); wanted++; setBusy(true);
-  try { if (S.studied !== S.id) await S.steps?.studied; const r = loop ? await askRope({pts: P, v: .9}) : await send({pen: {pts: P, key: S.id}}, '', null, {quiet: () => {}}); if (S !== mine) return; trail = null; wave(); if (!r.mask) return say('Nothing clear there. Try a longer stroke.'); if (how === 'take') glowToo(r.mask); const d = apply(r.mask, how, at, r.tint); if (loop) polish(r.mask, d); }
+  trail = pts; trailHow = how; wave(at); wanted++; setBusy(true);
+  try { if (S.studied !== S.id) await S.steps?.studied; const r = loop ? await askRope({pts: P, v: .9}) : await send({pen: {pts: P, key: S.id}}, '', null, {quiet: () => {}}); if (S !== mine) return; trail = null; wave(); if (!r.mask) return say('Nothing clear there. Try a longer stroke, or switch to Manual.'); if (how === 'take') glowToo(r.mask); const d = apply(r.mask, how, at, r.tint); if (loop) polish(r.mask, d); }
   catch (e) { say('Pen failed: ' + e.message, {stay: true}); } finally { trail = null; wanted--; wave(); setBusy(false); }
 }
-let trail = null; const polish = (r, d) => send({polish: r.slice()}, '', null, {quiet: () => {}}).then(e => S && better(d, e.mask, e.tint)).catch(() => {});
+let trail = null, trailHow = null; const TONE = {new: '#ffffff', add: '#34c26b', take: '#ff4d63'}; const polish = (r, d) => send({polish: r.slice()}, '', null, {quiet: () => {}}).then(e => S && better(d, e.mask, e.tint)).catch(() => {});
 // One character's area at full size, with a smooth border where two characters touch.
 function shapeOf(ids) {
   const {who, w, h} = S.people, a = new OffscreenCanvas(w, h), d = new ImageData(w, h); for (let i = 0; i < who.length; i++) if (ids.has(who[i])) d.data[i * 4 + 3] = 255; a.getContext('2d').putImageData(d, 0, 0);
@@ -150,7 +159,7 @@ const askRope = async o => { const v = o.v ?? $('snap').value / 100; return send
 function dropRope() { if (!rope) return; rope = null; setTool(tool); }
 async function throwRope(pts, how) {
   const xs = pts.map(p => p.x), ys = pts.map(p => p.y); if (pts.length < 4 || (Math.max(...xs) - Math.min(...xs)) * cam.z < 12 || (Math.max(...ys) - Math.min(...ys)) * cam.z < 12) return say('Draw a loop around the thing you want.');
-  const mine = S, at = {x: (Math.max(...xs) + Math.min(...xs)) / 2, y: (Math.max(...ys) + Math.min(...ys)) / 2}; setBusy(true); trail = [...pts, pts[0]]; wave(at); wanted++;
+  const mine = S, at = {x: (Math.max(...xs) + Math.min(...xs)) / 2, y: (Math.max(...ys) + Math.min(...ys)) / 2}; setBusy(true); trail = [...pts, pts[0]]; trailHow = how; wave(at); wanted++;
   try { if (S.studied !== S.id && +$('snap').value) await S.steps?.studied; const r = await askRope({pts: pts.map(p => [p.x / S.w, p.y / S.h])}); if (S !== mine) return; trail = null; wave(); if (!r.mask) return say('That outline was too small. Try again.');
     const d = apply(r.mask, how, at); rope = d; polish(r.mask, d); say('');
   } catch (e) { say('Lasso failed: ' + e.message, {stay: true}); } finally { trail = null; wanted--; wave(); setBusy(false); setTool(tool); }
@@ -177,7 +186,7 @@ async function upscale(f) {
     document.body.dataset.up = JSON.stringify({sec: Math.round((performance.now() - t) / 1000), w: x.w, h: x.h}); say(`Done: ${x.w} x ${x.h} px. Tap the eye to compare.`);
   } catch (e) { mine.over = null; draw(); say(/memory|alloc|range/i.test(e.message) ? 'This device ran out of memory. Try a smaller step.' : 'Upscaling failed: ' + e.message, {stay: true}); } finally { setBusy(false); }
 }
-function setBusy(b) { busy = b; if (!b && later) setTimeout(() => { if (busy || !later) return; const l = later; later = null; load(...l); }); for (const id of ['upb', 'trim', 'specks', 'haze', 'save', 'check', 'orig']) $(id).disabled = b || !S; if (S?.fresh) $('save').disabled = true; upInfo(); all$('[data-module]').forEach(x => x.disabled = b); $('autoAll').disabled = b || !S; syncUndo(); }
+function setBusy(b) { busy = b; if (!b && later) setTimeout(() => { if (busy || !later) return; const l = later; later = null; load(...l); }); for (const id of ['trim', 'specks', 'haze', 'save', 'check', 'orig']) $(id).disabled = b || !S; if (S?.fresh) $('save').disabled = true; upInfo(); all$('[data-module]').forEach(x => x.disabled = b); $('autoAll').disabled = b || !S; all$('[data-main],[data-tool]').forEach(x => x.disabled = !S); syncUndo(); }
 function failed(e) {
   if (STRONG[model]) { const n = STRONG[model]; setModel('auto'); return say(/memory|alloc|range|abort/i.test(e.message) ? `Not enough free memory for ${n}. Close other tabs and try again. Back to the normal cutter for now.` : `${n} stopped, so the normal cutter is back: ` + e.message, {stay: true}); }
   if (!$('light').checked && /memory|alloc|range|abort/i.test(e.message)) { $('light').checked = true; store.set('light', '1'); say('This device ran out of memory. Light mode is now on, so please cut again.', {stay: true}); }
@@ -186,19 +195,19 @@ function failed(e) {
 const STRONG = {max: 'BiRefNet', toon: 'ToonOut'};
 // Cut every character at once, for people who do not want to tap.
 async function cutAll(at) {
-  if (!S || busy) return; dropRope(); const mine = S; setBusy(true); const t = performance.now();
-  try { if (!S.ready) { wanted++; pace(STRONG[model] ? STRONG[model] + ' at work' : 'Cutting', STRONG[model] ? 'strong' : 'cutting'); await S.steps?.done; wanted--; } paced(); if (S !== mine) return; if (!S.ready) return; if (S.ready.every(v => v < 100)) return say('No character found. Draw over them with the Pen.');
-    apply(S.ready, 'new', at, S.readyTint); say(S.gaveUp && STRONG[model] ? STRONG[model] + ' could not decide on this picture, so this is the normal cut. Another module may do better.' : ''); document.body.dataset.all = Math.round(performance.now() - t);
-  } catch (e) { failed(e); } finally { paced(); setBusy(false); }
+  if (!S || busy) return; dropRope(); const mine = S, t = performance.now(); setBusy(true); wanted++; const slow = setTimeout(() => { if (S === mine && $('status').hidden) say((STRONG[model] || 'Still') + ' working on it', {stay: true}); }, 7000);
+  try { if (!S.ready) scan(true); await S.steps?.done; if (S !== mine || !S.ready) return; await new Promise(ok => setTimeout(ok, calmly.matches ? 0 : Math.max(0, 900 - (performance.now() - t)))); say(''); if (S.ready.every(v => v < 100)) return say('No character found. Choose Restore and draw over them.', {stay: true});
+    scan(false); apply(S.ready, 'new', at, S.readyTint); if (S.gaveUp && STRONG[model]) say(STRONG[model] + ' could not decide on this picture, so this is the normal cut.'); document.body.dataset.all = Math.round(performance.now() - t);
+  } catch (e) { failed(e); } finally { clearTimeout(slow); wanted--; scan(false); setBusy(false); }
 }
 // Another model was chosen: prepare again, and refresh the cut if there is one.
-async function again2() { if (!S) return; const had = !S.fresh; S.guess = S.ready = S.people = S.lift = null; S.id = ++picId; delete document.body.dataset.cut; delete document.body.dataset.people; prepare(); if (had || STRONG[model]) await cutAll(); }
+async function again2() { if (!S) return; S.guess = S.ready = S.people = null; $('one').hidden = true; S.id = ++picId; delete document.body.dataset.cut; delete document.body.dataset.people; prepare(); await cutAll(); }
 async function recut(b, how) {
   if (busy) return; if (b.w < 16 || b.h < 16) return say('Drag a bigger box.');
   const mine = S; setBusy(true); say('Zooming in on this area', {stay: true});
   try {
     const mx = Math.round(b.w * .35), my = Math.round(b.h * .35), z = clip({x: b.x - mx, y: b.y - my, w: b.w + 2 * mx, h: b.h + 2 * my}), now = new Uint8Array(z.w * z.h); for (let y = 0; y < z.h; y++) now.set(S.mask.subarray((z.y + y) * S.w + z.x, (z.y + y) * S.w + z.x + z.w), y * z.w);
-    const base = how === 'redo' ? now : now.fill(0); const q = await send({zoom: {mask: base, box: {x: b.x - z.x, y: b.y - z.y, w: b.w, h: b.h}, key: 'z' + ++seq}}, 'Zooming in', z); S.studied = null; if (S !== mine) return;
+    const base = how === 'redo' ? now : now.fill(0); const q = await send({zoom: {mask: base, box: {x: b.x - z.x, y: b.y - z.y, w: b.w, h: b.h}, key: 'z' + ++seq}}, 'Zooming in', z); paced(); say(''); S.studied = null; if (S !== mine) return;
     if (!q.mask) return say('Nothing clear in that box, so it was left alone. Try a little more room around it.');
     const r = {mask: new Uint8Array(b.w * b.h)}, tint = q.tint && new Uint8Array(b.w * b.h * 4); for (let y = 0; y < b.h; y++) { const f = (b.y - z.y + y) * z.w + b.x - z.x; r.mask.set(q.mask.subarray(f, f + b.w), y * b.w); tint?.set(q.tint.subarray(f * 4, (f + b.w) * 4), y * b.w * 4); }
     if (how !== 'redo') { const full = new Uint8Array(S.w * S.h); for (let y = 0; y < b.h; y++) full.set(r.mask.subarray(y * b.w, (y + 1) * b.w), (b.y + y) * S.w + b.x); if (tint && how !== 'take') soak(tint, b); apply(full, how, {x: b.x + b.w / 2, y: b.y + b.h / 2}); return say(''); }
@@ -206,7 +215,7 @@ async function recut(b, how) {
     const old = S.mask.slice();
     for (let y = 0; y < b.h; y++) S.mask.set(r.mask.subarray(y * b.w, (y + 1) * b.w), (b.y + y) * S.w + b.x);
     S.version = (S.version || 0) + 1; pushPatch(old, b); refresh(b); say('Area cut again. Undo if it got worse.');
-  } catch (e) { failed(e); } finally { setBusy(false); }
+  } catch (e) { paced(); failed(e); } finally { paced(); setBusy(false); }
 }
 
 /* ---------- loading ---------- */
@@ -227,7 +236,9 @@ async function load(blob, name) {
   setPicture(w, h, src, rgb, mask); $('empty').hidden = true; document.body.classList.remove('start'); if (shrunk) $('dims').textContent += ' It was shrunk so phones can handle it.';
   if (name) $('name').value = name.replace(/\.\w+$/, '').replace(/[\s_]+/g, '_').replace(/_?render$/i, '') + '_Render';
   refresh(all()); fit(); setBusy(false);
-  setOp(clear ? 'add' : 'new'); setTool('pick'); S.fresh = !clear; for (const k of ['guess', 'studied', 'cut', 'tap', 'all']) delete document.body.dataset[k]; if (samOn) setPart(false); prepare(); setBusy(false); say(clear ? 'This picture is already transparent. Every tool still works on it.' : samOn || STRONG[model] ? '' : 'Tap the character'); if (samOn) samStudy().catch(samFail); else if (STRONG[model] && !clear) cutAll();
+  $('one').hidden = true; part = false; op = 'new'; setTool('pan'); S.fresh = !clear; for (const k of ['guess', 'studied', 'cut', 'tap', 'all']) delete document.body.dataset[k]; prepare(); setBusy(false);
+  // SAM 3 waits for a tap. Everything else cuts as soon as the picture is open.
+  if (samOn) { setTool('pick'); op = 'new'; setTool('pick'); samStudy().catch(samFail); } else if (clear) say('This picture is already transparent. Erase and Restore still work on it.'); else cutAll();
 }
 
 /* ---------- picture data ---------- */
@@ -275,7 +286,7 @@ function swap(from, to) {
   const p = from.pop(); if (!p) return;
   const cur = new Uint8Array(p.d.length), {r} = p;
   for (let y = 0; y < r.h; y++) { const q = (r.y + y) * S.w + r.x; cur.set(S.mask.subarray(q, q + r.w), y * r.w); S.mask.set(p.d.subarray(y * r.w, (y + 1) * r.w), q); }
-  to.push({r, d: cur, fresh: p.fresh === undefined ? undefined : S.fresh}); if (p.fresh !== undefined) { S.fresh = p.fresh; if (S.fresh) setOp('new'); } refresh(r); syncUndo(); setBusy(false); setTool(tool);
+  to.push({r, d: cur, fresh: p.fresh === undefined ? undefined : S.fresh}); if (p.fresh !== undefined) { S.fresh = p.fresh; if (S.fresh) op = 'new'; } refresh(r); syncUndo(); setBusy(false); setTool(tool);
 }
 function syncUndo() { $('undo').disabled = !undo.length; $('redo').disabled = !redo.length; }
 function edit(fn) { if (!S || busy) return; dropRope(); const old = S.mask.slice(); const n = fn(old); S.version = (S.version || 0) + 1; pushPatch(old, all(), S.fresh); S.fresh = false; refresh(all()); return n; }
@@ -307,7 +318,7 @@ function wand(px, py, how) {
   apply(r, how, {x: px, y: py});
 }
 // Smart edge: the brush only spreads through colors like the ones under its center, so it stops where the color changes.
-let sticky = store.get('sticky') !== '0';
+let sticky = store.get('sticky') === '1';
 function follow(r, ax, ay, bx, by, R) {
   const {w: W, rgb} = S, core = Math.max(1.2, Math.min(R * .22, 9)), out = new Float32Array(r.w * r.h), seeds = [], st = [], L = (bx - ax) ** 2 + (by - ay) ** 2 || 1;
   for (let y = 0, i = 0; y < r.h; y++) for (let x = 0; x < r.w; x++, i++) { const X = r.x + x + .5, Y = r.y + y + .5, t = Math.max(0, Math.min(1, ((X - ax) * (bx - ax) + (Y - ay) * (by - ay)) / L)), d = Math.hypot(X - ax - t * (bx - ax), Y - ay - t * (by - ay)); if (d > core) continue;
@@ -344,18 +355,19 @@ function scene(X, Y, z) {
   const b = BGS[bgi]; vg.fillStyle = b === 'check' ? checker : b; vg.fillRect(X, Y, S.w * z, S.h * z);
   vg.save(); vg.translate(X, Y); vg.scale(z, z); vg.imageSmoothingEnabled = z < 4; vg.imageSmoothingQuality = 'high';
   const e = fx ? Math.min(1, (performance.now() - fx.t) / fx.ms) : 1; if (fx && e >= 1) fx = null; if (fx && fx.kind !== 'wait') draw(); else if (fx) draw();
-  // While adding, the rest of the picture shines through so there is something to tap.
-  if (!showOrig && !S.fresh && (ghost || (drag?.how === 'add' && drag.kind !== 'tap')) && tool !== 'pan') { vg.globalAlpha = fx?.kind === 'split' ? .25 * Math.max(0, e * 2 - 1) : .25; vg.drawImage(S.src, 0, 0); vg.globalAlpha = 1; }
+  // While restoring, the original shows faded behind the cut, so it is clear what can come back.
+  if (!showOrig && !S.fresh && !scanning && tool !== 'pan' && (drag?.how || op) === 'add') { vg.globalAlpha = .45; vg.drawImage(S.src, 0, 0); vg.globalAlpha = 1; }
   if (fx?.kind === 'split' && !showOrig) lifted(X, Y, z, e); else
   showOrig ? vg.drawImage(S.orig, 0, 0, S.w, S.h) : vg.drawImage(S.cut, 0, 0); if (S.over && !showOrig) vg.drawImage(S.over, 0, 0, S.w, S.h); // finished tiles, shown as they arrive
   if ($('half').checked && !showOrig) vg.drawImage(S.marks, 0, 0);
   const line = (fn, col = '#fff') => { for (const [w, c] of [[4, '#000'], [2, col]]) { vg.lineWidth = w * devicePixelRatio / z; vg.strokeStyle = c; vg.beginPath(); fn(); vg.stroke(); } };
   boxes.forEach((b, i) => line(() => vg.rect(b.x, b.y, b.w, b.h), i === hot ? '#fff' : '#ffb347'));
+  if (scanning) { if (calmly.matches) { vg.fillStyle = 'rgba(20,18,45,.35)'; vg.fillRect(0, 0, S.w, S.h); } else { sweep(z); draw(); } }
   if (fx?.kind === 'flash') { vg.globalAlpha = .75 * (1 - e) ** 1.5; vg.drawImage(fx.img, 0, 0, S.w, S.h); vg.globalAlpha = 1; }
   if (fx?.kind === 'wait') { const s = (performance.now() - fx.t) / 900; for (const o of [0, .5]) { const k = (s + o) % 1; vg.beginPath(); vg.arc(fx.x, fx.y, (8 + 34 * k) * devicePixelRatio / z, 0, 7); vg.lineWidth = 3 * devicePixelRatio / z; vg.strokeStyle = `rgba(255,255,255,${.9 * (1 - k)})`; vg.stroke(); } }
-  const loop = drag?.kind === 'rope' || drag?.kind === 'pen' ? drag.pts : trail; if (loop) { const pen = tool === 'pen', col = {new: '#fff', add: '#60c8ff', take: '#ff6b80'}[drag?.how || op]; if (pen) { vg.lineCap = vg.lineJoin = 'round'; vg.globalAlpha = .75; vg.lineWidth = 14 * devicePixelRatio / z; vg.strokeStyle = col; vg.beginPath(); loop.forEach((p, i) => i ? vg.lineTo(p.x, p.y) : vg.moveTo(p.x, p.y)); if (loop.length === 1) vg.lineTo(loop[0].x + .1, loop[0].y); vg.stroke(); vg.globalAlpha = 1; } else line(() => loop.forEach((p, i) => i ? vg.lineTo(p.x, p.y) : vg.moveTo(p.x, p.y)), col); }
+  const loop = drag?.kind === 'rope' || drag?.kind === 'pen' ? drag.pts : trail; if (loop) { const pen = tool === 'pen', col = TONE[drag?.how || trailHow || op]; if (pen) { vg.lineCap = vg.lineJoin = 'round'; vg.globalAlpha = .5; vg.lineWidth = brush(); vg.strokeStyle = col; vg.beginPath(); loop.forEach((p, i) => i ? vg.lineTo(p.x, p.y) : vg.moveTo(p.x, p.y)); if (loop.length === 1) vg.lineTo(loop[0].x + .1, loop[0].y); vg.stroke(); vg.globalAlpha = 1; } else line(() => loop.forEach((p, i) => i ? vg.lineTo(p.x, p.y) : vg.moveTo(p.x, p.y)), col); }
   if (drag?.kind === 'box') { const b = boxOf(drag); line(() => vg.rect(b.x, b.y, b.w, b.h), '#7fe0cf'); }
-  if (mouse && tool === 'brush') line(() => vg.arc(mouse.x, mouse.y, brush() / 2, 0, 7), (drag?.how || op) === 'add' ? '#60c8ff' : '#ff6b80');
+  if (mouse && !busy && (tool === 'brush' || tool === 'pen')) { vg.globalAlpha = .5; vg.fillStyle = TONE[drag?.how || op]; vg.beginPath(); vg.arc(mouse.x, mouse.y, brush() / 2, 0, 7); vg.fill(); vg.globalAlpha = 1; vg.lineWidth = 1.5 * devicePixelRatio / z; vg.strokeStyle = '#fff'; vg.stroke(); }
   vg.restore();
 }
 function paint() {
@@ -363,9 +375,9 @@ function paint() {
   if (view.width !== cw || view.height !== ch) { view.width = cw; view.height = ch; }
   vg.clearRect(0, 0, cw, ch); if (!S) return; scene(cam.x * d, cam.y * d, cam.z * d);
   // Show the brush size while its slider moves.
-  if (ring) for (const [w, c] of [[4, '#000'], [2, '#fff']]) { vg.lineWidth = w * d; vg.strokeStyle = c; vg.beginPath(); vg.arc(cw / 2, ch / 2, $('size').value / 2 * d, 0, 7); vg.stroke(); }
+  if (ring) { vg.beginPath(); vg.arc(cw / 2, ch / 2, $('size').value / 2 * d, 0, 7); vg.globalAlpha = .5; vg.fillStyle = TONE[op]; vg.fill(); vg.globalAlpha = 1; vg.lineWidth = 2 * d; vg.strokeStyle = '#fff'; vg.stroke(); }
   // Magnifier in the far corner, so a finger never hides the spot being painted.
-  if (drag?.kind === 'brush' && drag.touch && mouse) {
+  if ((drag?.kind === 'brush' || drag?.kind === 'pen') && drag.touch && mouse) {
     const L = 124 * d, m = 10 * d, left = mouse.x * cam.z + cam.x > stage.clientWidth / 2, X = left ? m : cw - L - m, z = cam.z * d * 1.7;
     vg.save(); vg.beginPath(); vg.roundRect(X, m, L, L, 14 * d); vg.fillStyle = '#26292a'; vg.fill(); vg.lineWidth = 4 * d; vg.strokeStyle = '#fff'; vg.stroke(); vg.clip(); scene(X + L / 2 - mouse.x * z, m + L / 2 - mouse.y * z, z); vg.restore();
   }
@@ -391,7 +403,7 @@ view.addEventListener('pointerdown', e => {
   if (tool === 'pan' || e.button === 1) { e.preventDefault(); drag = {kind: 'pan', sx: e.clientX - cam.x, sy: e.clientY - cam.y}; }
   else if (busy || (e.button && e.button !== 2)) return;
   else if (tool === 'recut') drag = {kind: 'box', a: p, b: p, how: opOf(e)};
-  else if (tool === 'lasso' || tool === 'pen') { rope = null; drag = {kind: tool === 'pen' ? 'pen' : 'rope', pts: [p], how: opOf(e)}; }
+  else if (tool === 'lasso' || tool === 'pen') { rope = null; drag = {kind: tool === 'pen' ? 'pen' : 'rope', pts: [p], how: opOf(e), touch}; }
   else if (tool === 'wand' || tool === 'pick') drag = {kind: 'tap', p, how: opOf(e)};
   else { const how = opOf(e) === 'add' ? 'add' : 'take'; drag = {kind: 'brush', last: p, old: S.mask.slice(), touch, how}; dab(p.x, p.y, p.x, p.y); }
 });
@@ -419,52 +431,57 @@ view.addEventListener('pointerleave', () => { if (!drag) { mouse = null; draw();
 view.addEventListener('wheel', e => { e.preventDefault(); if (!S) return; fitted = false; const p = at(e), z = Math.max(.02, Math.min(32, cam.z * Math.exp(-e.deltaY * .0015))); cam.x += p.x * (cam.z - z); cam.y += p.y * (cam.z - z); cam.z = z; draw(); }, {passive: false});
 
 /* ---------- controls ---------- */
-const NAMES = {pick: 'Tap', pen: 'Pen', lasso: 'Lasso', wand: 'Wand', recut: 'Box cut', brush: 'Brush', pan: 'Move'};
+const NAMES = {pick: 'Tap', lasso: 'Lasso', wand: 'Wand', recut: 'Box cut'};
 const HELP = {
-  pick: {new: 'Tap a character to lift them out.', add: 'Tap what is missing to bring it back.', take: 'Tap a wrong part to remove it.'},
-  pen: {new: 'Draw over something, or circle it, to lift it out.', add: 'Draw over what is missing.', take: 'Draw over a wrong part to remove it.'},
-  lasso: {new: 'Loop around something to keep only that.', add: 'Loop around what is missing.', take: 'Loop around a wrong part to remove it.'},
+  pick: {new: 'Tap a character to keep only them.', add: 'Tap what is missing to bring it back.', take: 'Tap a wrong part to remove it.'},
+  lasso: {new: 'Loop around something to keep only that.', add: 'Loop around what is missing.', take: 'Loop around a wrong part.'},
   wand: {new: 'Tap a color to keep only that patch.', add: 'Tap a color to bring that patch back.', take: 'Tap a leftover color to remove it.'},
-  recut: {new: 'Drag a box to cut that area again, up close.', add: 'Drag a box around a small missing thing.', take: 'Drag a box around a small wrong thing.'},
-  brush: {add: 'Paint to bring the picture back.', take: 'Paint to erase.'}, pan: 'Drag to move. Two fingers zoom with any tool.'};
-function setTool(t) {
-  if (t === 'erase' || t === 'keep') { op = t === 'keep' ? 'add' : 'take'; ghost = op === 'add'; meant = true; t = 'brush'; } if (t !== tool) rope = null; tool = t; if (t === 'brush' && (op === 'new' || !meant)) { op = 'take'; ghost = false; }
-  all$('[data-op]').forEach(b => { b.setAttribute('aria-pressed', b.dataset.op === op); if (b.dataset.op === 'new') { b.hidden = t === 'brush'; b.firstElementChild.textContent = t === 'recut' ? 'Redo' : 'New'; } }); view.dataset.mode = op; view.dataset.with = t;
-  all$('[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === t)); const H = HELP[t]; $('help').textContent = typeof H === 'string' ? H : S?.fresh && H.new && op !== 'take' ? H.new : H[op]; $('toolName').textContent = NAMES[t]; $('opRow').hidden = t === 'pan';
-  $('pickRow').hidden = t !== 'pick'; $('sizeRow').hidden = t !== 'brush'; $('tolRow').hidden = t !== 'wand'; $('snapRow').hidden = t !== 'lasso'; draw();
+  recut: {new: 'Drag a box to cut that area again, up close.', add: 'Drag a box around a small missing thing.', take: 'Drag a box around a small wrong thing.'}};
+function setTool(t, m) {
+  if (t !== tool) rope = null; const paint = t === 'brush' || t === 'pen'; tool = t; main = paint ? m || main || 'erase' : null; if (paint) op = held && !m ? op : main === 'restore' ? 'add' : 'take'; tidy(); view.dataset.with = t;
+  all$('[data-main]').forEach(b => b.setAttribute('aria-pressed', b.dataset.main === main)); all$('[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === t));
+  $('mainRow').hidden = $('sizeRow').hidden = !paint; $('extra').hidden = paint || t === 'pan'; $('idle').hidden = t !== 'pan'; $('opts').dataset.on = t;
+  $('byAi').setAttribute('aria-pressed', smartly); $('byHand').setAttribute('aria-pressed', !smartly); $('stick').hidden = smartly;
+  if (paint) $('help').textContent = smartly ? (main === 'restore' ? 'Draw over what is missing. It is recognized.' : 'Draw over what should go. It is recognized.') : main === 'restore' ? 'Paint to bring the original back.' : 'Paint to erase.';
+  else if (HELP[t]) { $('toolName').textContent = NAMES[t]; $('help2').textContent = HELP[t][op]; }
+  $('pickRow').hidden = t !== 'pick'; $('tolRow').hidden = t !== 'wand'; $('snapRow').hidden = t !== 'lasso'; draw();
 }
-all$('[data-op]').forEach(b => b.onclick = () => { setOp(b.dataset.op, true); if (samOn && op === 'new') setPart(false); }); $('autoAll').onclick = () => cutAll();
+all$('[data-main]').forEach(b => b.onclick = () => setMain(main === b.dataset.main ? null : b.dataset.main));
+const byWho = v => { smartly = v; store.set('hand', v ? null : '1'); setMain(main || 'erase'); }; $('byAi').onclick = () => byWho(true); $('byHand').onclick = () => byWho(false);
+$('back').onclick = () => setTool('pan'); $('one').onclick = () => { $('one').hidden = true; part = false; op = 'new'; setPart(false); setTool('pick'); say('Tap the character you want to keep'); };
+all$('[data-op]').forEach(b => b.onclick = () => { setOp(b.dataset.op); if (samOn && op === 'new') setPart(false); }); $('autoAll').onclick = () => { $('sheet').close(); cutAll(); };
 $('guide').onclick = () => $('tour').showModal();
 // Test modules: one at a time. Picking one uses it from now on.
 const ABOUT = {auto: 'The normal cutter. Fastest, and good for most pictures.', max: 'A bigger automatic cutter. Downloads 65 MB once. Works without a graphics card too, only slower.', toon: 'BiRefNet trained on anime. About 15 to 30 seconds a picture. It gives up on some very busy pictures. Downloads 492 MB once and needs a graphics card.', sam: 'Best when characters overlap. Studies each new picture for about 30 seconds, then a tap takes about 3. Tap the character first, then Add missing parts. Downloads 320 MB once and needs a graphics card.'};
 function pickModule(m) { all$('[data-module]').forEach(b => b.setAttribute('aria-pressed', b.dataset.module === m)); $('modAbout').textContent = ABOUT[m]; $('mixRow').hidden = !STRONG[m]; }
 function setModel(m) { if (samOn) setPart(false); model = m; samOn = false; pickModule(m); }
-all$('[data-tool]').forEach(b => b.onclick = () => setTool(b.dataset.tool));
+all$('[data-tool]').forEach(b => b.onclick = () => { $('sheet').close(); if (!S) return; if (tool === b.dataset.tool) return setTool('pan'); if (main || tool === 'pan') op = b.dataset.tool === 'pick' || S.fresh || b.dataset.tool === 'recut' ? 'new' : 'take'; setTool(b.dataset.tool); });
 $('whole').onclick = () => setPart(false); $('piece').onclick = () => setPart(true);
-$('stick').onclick = () => { sticky = !sticky; store.set('sticky', sticky ? null : '0'); $('stick').setAttribute('aria-pressed', sticky); }; $('stick').setAttribute('aria-pressed', sticky);
-all$('[data-module]').forEach(b => b.onclick = async () => { const m = b.dataset.module; if (busy) return; if (m !== 'toon' && m !== 'max') $('sheet').close(); else $('sheet').close(); if (m === 'sam') { model = 'auto'; pickModule('sam'); return samStart(); } const same = model === m && !samOn, wasSam = samOn; setModel(m); if (wasSam && m === 'auto') S?.steps?.done; else if (!same) again2(); });
+$('stick').onclick = () => { sticky = !sticky; store.set('sticky', sticky ? '1' : null); $('stick').setAttribute('aria-pressed', sticky); }; $('stick').setAttribute('aria-pressed', sticky);
+all$('[data-module]').forEach(b => b.onclick = async () => { const m = b.dataset.module; if (busy) return; if (m !== 'toon' && m !== 'max') $('sheet').close(); else $('sheet').close(); if (m === 'sam') { model = 'auto'; pickModule('sam'); await samStart(); if (samOn && S) { op = 'new'; part = false; setPart(false); setTool('pick'); } return; } const same = model === m && !samOn, wasSam = samOn; setModel(m); if (wasSam && m === 'auto') S?.steps?.done; else if (!same) again2(); });
 $('mix').onchange = () => { if (STRONG[model]) again2(); };
 all$('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
 all$('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d) d.close(); }));
 $('more').onclick = () => $('sheet').showModal();
 function upInfo() { all$('[data-f]').forEach(b => { const f = +b.dataset.f, big = !!S && S.w * S.h * f * f > 16.7e6; b.disabled = busy || !S || big; b.lastElementChild.textContent = !S ? '' : big ? 'Too large' : `${S.w * f} x ${S.h * f} px`; }); $('unup').hidden = !S?.prev; $('unup').disabled = busy; }
-$('upb').onclick = () => { upInfo(); $('ups').showModal(); };
 // Phones get sheets; on a PC the same controls are docked at the side.
-function place() { const w = wide.matches; all$('dialog[open]').forEach(d => d.close()); $('upslot').append(...(w ? [$('upBody')] : [])); if (!w) $('ups').append($('upBody')); w ? stage.insertBefore($('looks'), $('empty')) : $('more').before($('looks'));
-  if (w) $('side').append($('opts'), $('panel')); else { document.querySelector('footer').prepend($('opts')); $('sheet').append($('panel')); } }
+function place() { const w = wide.matches; all$('dialog[open]').forEach(d => d.close()); if (w) { stage.insertBefore($('looks'), $('empty')); $('side').append($('opts'), $('panel')); } else { $('grow2').after($('looks')); document.querySelector('footer').prepend($('opts')); $('sheet').append($('panel')); } }
 wide.addEventListener('change', place); place();
 all$('input[type=range]').forEach(r => { const f = () => r.style.setProperty('--p', (r.value - r.min) / (r.max - r.min) * 100 + '%'); r.addEventListener('input', f); f(); });
 // The start picture: drag across it to see a cut.
 $('hero').onpointermove = e => { const r = $('hero').getBoundingClientRect(), x = Math.max(0, Math.min(360, (e.clientX - r.left) / r.width * 360)); $('cl').setAttribute('width', x); $('cr').setAttribute('x', x); $('cr').setAttribute('width', 360 - x); $('grip').setAttribute('transform', `translate(${x})`); };
-all$('[data-f]').forEach(b => b.onclick = () => { $('ups').close(); upscale(+b.dataset.f); });
+all$('[data-f]').forEach(b => b.onclick = () => { $('sheet').close(); upscale(+b.dataset.f); });
 all$('[data-kind]').forEach(b => b.onclick = () => { kind = b.dataset.kind; all$('[data-kind]').forEach(x => x.setAttribute('aria-pressed', x === b)); });
-$('unup').onclick = () => { const p = S.prev, o = S.orig; $('ups').close(); setPicture(p.w, p.h, p.src, p.rgb, p.mask); S.orig = o; S.tint = p.tint; S.fresh = false; prepare(); refresh(all()); fit(); syncUndo(); say(`Back to ${p.w} x ${p.h} px.`); };
+$('unup').onclick = () => { const p = S.prev, o = S.orig; $('sheet').close(); setPicture(p.w, p.h, p.src, p.rgb, p.mask); S.orig = o; S.tint = p.tint; S.fresh = false; prepare(); refresh(all()); fit(); syncUndo(); say(`Back to ${p.w} x ${p.h} px.`); };
 $('undo').onclick = () => swap(undo, redo); $('redo').onclick = () => swap(redo, undo);
 for (const [id, fn] of [['trim', trim], ['specks', specks], ['haze', haze]]) $(id).onclick = () => { $('sheet').close(); fn(); };
 const showBg = () => $('bgb').style.setProperty('--c', BGS[bgi] === 'check' ? 'repeating-conic-gradient(#999 0 25%,#fff 0 50%) 0 0/12px 12px' : BGS[bgi]);
 $('bgb').onclick = () => { bgi = (bgi + 1) % BGS.length; showBg(); draw(); };
 $('orig').onclick = () => { showOrig = !showOrig; $('orig').setAttribute('aria-pressed', showOrig); draw(); };
-let ring = 0, ringEnd; $('size').oninput = () => { mouse = null; ring = 1; clearTimeout(ringEnd); ringEnd = setTimeout(() => { ring = 0; draw(); }, 700); draw(); };
+// Brush size: the slider, the minus and plus buttons, and [ ] as in Photoshop.
+function resize(k) { const el = $('size'), v = +el.value; el.value = k > 0 ? Math.max(v + 2, Math.round(v * 1.15)) : Math.min(v - 2, Math.round(v / 1.15)); el.dispatchEvent(new Event('input')); }
+for (const [id, k] of [['less', -1], ['moreSize', 1]]) { let t; const stop = () => clearInterval(t); $(id).onpointerdown = () => { resize(k); stop(); t = setTimeout(() => t = setInterval(() => resize(k), 60), 350); }; $(id).onpointerup = $(id).onpointerleave = $(id).onpointercancel = stop; $(id).onclick = e => { if (!e.detail) resize(k); }; }
+let ring = 0, ringEnd; $('size').oninput = () => { $('sizeNo').textContent = $('size').value; store.set('size', $('size').value); if (mouse) return draw(); ring = 1; clearTimeout(ringEnd); ringEnd = setTimeout(() => { ring = 0; draw(); }, 700); draw(); };
 $('halo').onchange = () => S && refresh(all()); $('half').onchange = () => { if (!S) return; S.mg.clearRect(0, 0, S.w, S.h); refresh(all()); };
 $('light').onchange = () => store.set('light', $('light').checked ? '1' : null);
 $('open').onclick = $('open2').onclick = () => $('file').click();
@@ -473,9 +490,9 @@ addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', 
 addEventListener('paste', e => { const f = [...e.clipboardData.files].find(f => f.type.startsWith('image/')); if (f) { e.preventDefault(); load(f); } });
 addEventListener('keydown', e => { if (e.target.matches('textarea,#name') || document.querySelector('dialog[open]')) return; const k = e.key.toLowerCase();
   if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); e.shiftKey ? swap(redo, undo) : swap(undo, redo); } else if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); swap(redo, undo); }
-  else if (!e.ctrlKey && !e.metaKey) { const t = {s: 'pick', p: 'pen', l: 'lasso', w: 'wand', b: 'recut', e: 'erase', r: 'keep', v: 'pan'}[k], o = {'1': 'new', '2': 'add', '3': 'take'}[k]; if (t) setTool(t); else if (o && !(o === 'new' && tool === 'brush')) setOp(o, true); else if (k === '0') fit(); } });
+  else if (!e.ctrlKey && !e.metaKey) { const t = {s: 'pick', l: 'lasso', w: 'wand', b: 'recut', v: 'pan'}[k], o = {'1': 'new', '2': 'add', '3': 'take'}[k]; if (!S) return; if (k === '[' || k === ']') resize(k === ']' ? 1 : -1); else if (e.code === 'BracketLeft' || e.code === 'BracketRight') resize(e.code === 'BracketRight' ? 1 : -1); else if (k === 'e') setMain('erase'); else if (k === 'r') setMain('restore'); else if (k === 'm') byWho(!smartly); else if (t) setTool(t); else if (o && !main && tool !== 'pan') setOp(o); else if (k === '0') fit(); } });
 // Hold Shift to add or Alt to remove for a moment, like Photoshop.
-let held = null; addEventListener('keydown', e => { if (!S || held || e.repeat || !(e.key === 'Shift' || e.key === 'Alt') || e.target.matches('textarea,#name')) return; if (e.key === 'Alt') e.preventDefault(); held = op; setOp(e.key === 'Shift' ? 'add' : 'take', true); }); const letGo = () => { if (held) { const h = held; held = null; if (!S?.fresh || h !== 'add') setOp(h === 'new' && !S.fresh && tool !== 'recut' ? 'add' : h); } }; addEventListener('keyup', e => { if (e.key === 'Shift' || e.key === 'Alt') letGo(); }); addEventListener('blur', letGo);
+let held = null; addEventListener('keydown', e => { if (!S || held || e.repeat || tool === 'pan' || !(e.key === 'Shift' || e.key === 'Alt') || e.target.matches('textarea,#name')) return; if (e.key === 'Alt') e.preventDefault(); held = op; setOp(e.key === 'Shift' ? 'add' : 'take'); }); const letGo = () => { if (held) { const h = held; held = null; setOp(h); } }; addEventListener('keyup', e => { if (e.key === 'Shift' || e.key === 'Alt') letGo(); }); addEventListener('blur', letGo);
 let was = 0; new ResizeObserver(() => { const w = stage.clientWidth; (w !== was || fitted) && !drag ? fit() : draw(); was = w; }).observe(stage);
 
 /* ---------- saving ---------- */
@@ -514,7 +531,7 @@ $('check').onclick = async () => {
     if (S !== mine) return;
     boxes = (Array.isArray(x?.issues) ? x.issues : []).filter(i => i?.box?.length === 4).map(i => ({...clip({x: i.box[0] / 1000 * S.w, y: i.box[1] / 1000 * S.h, w: (i.box[2] - i.box[0]) / 1000 * S.w, h: (i.box[3] - i.box[1]) / 1000 * S.h}), kind: i.kind, note: i.note})).filter(b => b.w > 0 && b.h > 0);
     $('sum').textContent = x?.summary || ''; $('issues').replaceChildren(...boxes.map((b, i) => { const t = document.createElement('button'); t.textContent = ({leftover: 'Leftover: ', missing: 'Missing: ', source: 'Original picture: '}[b.kind] || '') + b.note;
-      t.onclick = () => { hot = i; $('report').close(); focusOn(b); if (b.kind !== 'source') setTool(b.kind === 'missing' ? 'keep' : 'erase'); }; return t; }));
+      t.onclick = () => { hot = i; $('report').close(); focusOn(b); if (b.kind !== 'source') setMain(b.kind === 'missing' ? 'restore' : 'erase'); }; return t; }));
     say(''); $('report').showModal(); draw();
   } catch (e) { say(e?.code === 'rate_limited' ? 'Your Claude limit is reached for now. Try the check later.' : 'The AI check did not run. ' + (e?.message || ''), {stay: true}); if (e?.code === 'not_granted') $('ai').hidden = true; }
   finally { setBusy(false); }
@@ -523,7 +540,7 @@ $('check').onclick = async () => {
 /* ---------- start ---------- */
 $('light').checked = store.get('light') === '1';
 if (store.get('trying')) { store.set('trying', null); store.set('light', '1'); $('light').checked = true; say('The last cut did not finish, so light mode is on. You can turn it off under More.', {stay: true}); }
-setModel('auto'); setTool('pick'); showBg(); document.body.dataset.ready = '1';
+setModel('auto'); setTool('pan'); if (store.get('size')) $('size').value = store.get('size'); $('size').dispatchEvent(new Event('input')); ring = 0; showBg(); document.body.dataset.ready = '1';
 globalThis.claude?.use?.('downloads').then(d => downloads = d, () => {});
 globalThis.claude?.use?.('sample').then(async s => { if (s && (await s.limits()).images) { sample = s; $('ai').hidden = false; } }).catch(() => {});
 

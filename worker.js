@@ -148,6 +148,7 @@ async function strongLook(bmp, id, which) {
   let mid = 0; for (let i = 0; i < n; i++) if (p[i] > .1 && p[i] < .9) mid++; if (mid > .45 * n) throw Object.assign(new Error('unsure'), {unsure: true});
   return {p, r: {x: 0, y: 0, w: N, h: N}, N};
 }
+function agree(a, b) { const w = 160, h = Math.max(1, Math.round(160 * b.r.h / b.r.w)), A = answer(a, w, h), B = answer(b, w, h); let both = 0, only = 0; for (let i = 0; i < A.length; i++) if (B[i] > .5) { if (A[i] > .15) both++; else only++; } return both > 0 && only < .1 * (both + only); }
 async function identify(bmp, size, id, strong, key, mix) {
   const W = bmp.width, H = bmp.height, s = sized(bmp, 1500);
   const finish = (k, a, seam) => { const full = s.w === W ? a : stretch(a, s.w, s.h, W, H), mask = new Uint8Array(W * H); for (let i = 0; i < mask.length; i++) mask[i] = full[i] * 255 + .5;
@@ -164,7 +165,9 @@ async function identify(bmp, size, id, strong, key, mix) {
   }
   const hint = answer(quick, s.w, s.h), close = await look(bmp, 'anime', size, id, 'cutting');
   if (close.cover > .03) {
-    const a = answer(quick, close.r.w, close.r.h), {r, p, N} = close; for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) p[(r.y + y) * N + r.x + x] *= Math.max(0, Math.min(1, (a[y * r.w + x] - .04) / .2));
+    // The quick look removes what it did not see at all. When the two disagree, the general model is asked too, because the quick look misses game faces and photos.
+    const a = answer(quick, close.r.w, close.r.h), {r, p, N} = close; if (!agree(quick, close)) { const g = await glance(bmp, id), b = answer(g, r.w, r.h); for (let i = 0; i < a.length; i++) a[i] = Math.max(a[i], (b[i] - .55) / .25); }
+    for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) p[(r.y + y) * N + r.x + x] *= Math.max(0, Math.min(1, (a[y * r.w + x] - .04) / .2));
     who = close;
   } else if (quick.cover > .15) for (let i = 0; i < quick.p.length; i++) quick.p[i] = Math.max(0, Math.min(1, (quick.p[i] - .35) / .35));
   else who = null;
@@ -387,7 +390,9 @@ async function upscale(bmp, mask, kind, f, id) {
 // Pen: a scribble over something. The answer has to cover the whole stroke, not just one spot of it.
 async function scribble(bmp, {pts, key}, id) {
   await study(bmp, key, id); const {w, h} = seen, n = w * h, step = Math.max(1, (pts.length - 1) / 5), P = []; for (let i = 0; i < pts.length && P.length < 12; i += step) { const [x, y] = pts[Math.round(i)] || pts.at(-1); P.push(x * w, y * h); }
-  const all = pts.map(([x, y]) => Math.min(h - 1, Math.max(0, y * h | 0)) * w + Math.min(w - 1, Math.max(0, x * w | 0))); let best = null; for (const {q, m} of await guess(P, Array(P.length / 2).fill(1))) { let on = 0, hit = 0; for (let i = 0; i < n; i++) if (m[i] > 0) on++; for (const i of all) if (m[i] > 0) hit++; const v = q + 1.5 * hit / all.length - (on > .85 * n ? 1 : 0); if (on > 12 && (!best || v > best.v)) best = {v, m}; }
+  const all = pts.map(([x, y]) => Math.min(h - 1, Math.max(0, y * h | 0)) * w + Math.min(w - 1, Math.max(0, x * w | 0))); let best = null; const L = []; for (const {q, m} of await guess(P, Array(P.length / 2).fill(1))) { let on = 0, hit = 0; for (let i = 0; i < n; i++) if (m[i] > 0) on++; for (const i of all) if (m[i] > 0) hit++; const f = hit / all.length, v = q + 1.5 * f - (on > .85 * n ? 1 : 0); if (on > 12) L.push({v, m, on, f, q}); }
+  if (L.length) { best = L.reduce((a, b) => b.v > a.v ? b : a); for (const c of L) if (c.on < best.on && c.f > best.f - .12 && c.q > best.q - .2) best = c; }
+  if (best) { const keep = new Uint8Array(n), st = []; for (const i of all) if (best.m[i] > 0 && !keep[i]) { keep[i] = 1; st.push(i); } while (st.length) { const i = st.pop(), x = i % w; for (const j of [x ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) if (j >= 0 && j < n && !keep[j] && best.m[j] > 0) { keep[j] = 1; st.push(j); } } const near = new Uint8Array(n); for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) if (keep[i]) for (let b = Math.max(0, y - 2); b <= Math.min(h - 1, y + 2); b++) for (let a = Math.max(0, x - 2); a <= Math.min(w - 1, x + 2); a++) near[b * w + a] = 1; for (let i = 0; i < n; i++) if (!near[i]) best.m[i] = -20; }
   if (!best) return {mask: null}; const p = new Float32Array(n); for (let i = 0; i < n; i++) p[i] = Math.max(0, Math.min(1, best.m[i] / 4 + .5)); return fine(bmp, enlarge(p, {x: 0, y: 0, w, h}, bmp, w), w);
 }
 // Everything a tap could need, worked out while the person is still looking at the picture.
