@@ -10,8 +10,7 @@ const img = (a, b, v = .3) => { const t = new Float32Array(3 * a * b); for (let 
 const ex = {executionProviders: [EP]};
 put('isolated ' + crossOriginIsolated);
 const {unpack} = await import('./pack.js');
-for (const [n, N, k] of [['general', 384, 'h'], ['anime', 640, 'f'], ['anime', 640, 'h'], ['anime', 1024, 'h'], ['general', 1024, 'h']]) await T(`${n}-${N}${k}`, async () => { const w = await wt(n), g = await buf(`t/${n}-${N}${k}.bin`), t = performance.now(), u = unpack(g, w); put('unpack ' + Math.round(performance.now() - t)); return ort.InferenceSession.create(u.net, {...ex, externalData: [{path: 'f', data: u.data}]}); }, s => ({[s.inputNames[0]]: img(N, N)}));
-for (const k of ['', 'h']) { await T('et-enc' + k, async () => ort.InferenceSession.create(await buf(`t/enc${k}.bin`), ex), s => ({image: img(1024, 1024, 1)}));
-await T('et-dec' + k, async () => ort.InferenceSession.create(await buf(`t/dec${k}.bin`), ex), s => ({emb: new ort.Tensor('float32', new Float32Array(256 * 4096).fill(.1), [1, 256, 64, 64]), h0: new ort.Tensor('float32', new Float32Array(32 * 65536).fill(.1), [1, 32, 256, 256]), h1: new ort.Tensor('float32', new Float32Array(64 * 16384).fill(.1), [1, 64, 128, 128]), pts: new ort.Tensor('float32', [300, 400], [1, 1, 2]), lab: new ort.Tensor('float32', [1], [1, 1])})); }
+for (const k of ['', 'h']) await T('ef' + k, async () => ort.InferenceSession.create(await buf(`t/ef${k}.bin`), ex), s => ({[s.inputNames[0]]: img(1024, 1024)}));
+put('wasm next');for (const k of ['ef','enc']) await T('w-' + k, async () => ort.InferenceSession.create(await buf(`t/${k}.bin`), {executionProviders:['wasm']}), s => ({[s.inputNames[0]]: img(1024, 1024)}));
 put('END');
 </script>
