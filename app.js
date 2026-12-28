@@ -86,7 +86,7 @@ function ready(mine) {
   const t = performance.now(); let shown = false; const strong = STRONG[model] ? model : null;
   const quiet = (text, k) => { if (S === mine && (wanted || (!S.guess && k < .98))) { shown = true; say(text, {stay: true, part: k}); } };
   return send({ready: {key: S.id, size: $('light').checked ? 768 : 1024, strong, mix: $('mix').checked}}, '', null, {quiet, preview: d => { if (S !== mine) return; if (d.guess) { S.guess = d.guess; S.cover = d.cover; document.body.dataset.guess = Math.round(performance.now() - t); if (shown) { shown = false; say(''); } S.gotGuess(); } if (d.studied) { S.studied = S.id; document.body.dataset.studied = Math.round(performance.now() - t); S.gotStudy(); } }}).then(r => {
-    store.set('trying', null); if (S !== mine || r.stale) return; S.ready = r.mask; S.gaveUp = !!r.gaveUp; S.readyTint = r.tint || null; S.gotGuess(); S.gotStudy(); document.body.dataset.cut = JSON.stringify({sec: Math.round((performance.now() - t) / 100) / 10, cover: r.cover, used: r.used}); if (shown) say('');
+    store.set('trying', null); store.set('crashes', null); if (S !== mine || r.stale) return; S.ready = r.mask; S.gaveUp = !!r.gaveUp; S.readyTint = r.tint || null; S.gotGuess(); S.gotStudy(); document.body.dataset.cut = JSON.stringify({sec: Math.round((performance.now() - t) / 100) / 10, cover: r.cover, used: r.used}); if (shown) say('');
     lookForPeople(r.core);
   }).catch(e => { store.set('trying', null); if (S !== mine) return; S.gotGuess(); S.gotStudy(); S.broken = e; if (strong) { failed(e); return prepare(); } say('The cutter could not start: ' + e.message, {stay: true}); });
 }
@@ -189,7 +189,7 @@ async function upscale(f) {
 function setBusy(b) { busy = b; if (!b && later) setTimeout(() => { if (busy || !later) return; const l = later; later = null; load(...l); }); for (const id of ['trim', 'specks', 'haze', 'save', 'check', 'orig']) $(id).disabled = b || !S; if (S?.fresh) $('save').disabled = true; upInfo(); all$('[data-module]').forEach(x => x.disabled = b); $('autoAll').disabled = b || !S; all$('[data-main],[data-tool]').forEach(x => x.disabled = !S); syncUndo(); }
 function failed(e) {
   if (STRONG[model]) { const n = STRONG[model]; setModel('auto'); return say(/memory|alloc|range|abort/i.test(e.message) ? `Not enough free memory for ${n}. Close other tabs and try again. Back to the normal cutter for now.` : `${n} stopped, so the normal cutter is back: ` + e.message, {stay: true}); }
-  if (!$('light').checked && /memory|alloc|range|abort/i.test(e.message)) { $('light').checked = true; store.set('light', '1'); say('This device ran out of memory. Light mode is now on, so please cut again.', {stay: true}); }
+  if (!$('light').checked && /memory|alloc|range|abort/i.test(e.message)) { $('light').checked = true; say('This device ran out of memory. Light mode is on for this visit, so please cut again.', {stay: true}); }
   else say('The cut failed: ' + e.message, {stay: true});
 }
 const STRONG = {max: 'BiRefNet', toon: 'ToonOut'};
@@ -197,7 +197,7 @@ const STRONG = {max: 'BiRefNet', toon: 'ToonOut'};
 async function cutAll(at) {
   if (!S || busy) return; dropRope(); const mine = S, t = performance.now(); setBusy(true); wanted++; const slow = setTimeout(() => { if (S === mine && $('status').hidden) say((STRONG[model] || 'Still') + ' working on it', {stay: true}); }, 7000);
   try { if (!S.ready) scan(true); await S.steps?.done; if (S !== mine || !S.ready) return; await new Promise(ok => setTimeout(ok, calmly.matches ? 0 : Math.max(0, 900 - (performance.now() - t)))); say(''); if (S.ready.every(v => v < 100)) return say('No character found. Choose Restore and draw over them.', {stay: true});
-    scan(false); apply(S.ready, 'new', at, S.readyTint); if (S.gaveUp && STRONG[model]) say(STRONG[model] + ' could not decide on this picture, so this is the normal cut.'); document.body.dataset.all = Math.round(performance.now() - t);
+    scan(false); apply(S.ready, 'new', at, S.readyTint); if ($('light').checked) say('This is a rough cut, because light mode is on. Turn it off under More, Advanced.', {stay: true}); if (S.gaveUp && STRONG[model]) say(STRONG[model] + ' could not decide on this picture, so this is the normal cut.'); document.body.dataset.all = Math.round(performance.now() - t);
   } catch (e) { failed(e); } finally { clearTimeout(slow); wanted--; scan(false); setBusy(false); }
 }
 // Another model was chosen: prepare again, and refresh the cut if there is one.
@@ -483,7 +483,7 @@ function resize(k) { const el = $('size'), v = +el.value; el.value = k > 0 ? Mat
 for (const [id, k] of [['less', -1], ['moreSize', 1]]) { let t; const stop = () => clearInterval(t); $(id).onpointerdown = () => { resize(k); stop(); t = setTimeout(() => t = setInterval(() => resize(k), 60), 350); }; $(id).onpointerup = $(id).onpointerleave = $(id).onpointercancel = stop; $(id).onclick = e => { if (!e.detail) resize(k); }; }
 let ring = 0, ringEnd; $('size').oninput = () => { $('sizeNo').textContent = $('size').value; store.set('size', $('size').value); if (mouse) return draw(); ring = 1; clearTimeout(ringEnd); ringEnd = setTimeout(() => { ring = 0; draw(); }, 700); draw(); };
 $('halo').onchange = () => S && refresh(all()); $('half').onchange = () => { if (!S) return; S.mg.clearRect(0, 0, S.w, S.h); refresh(all()); };
-$('light').onchange = () => store.set('light', $('light').checked ? '1' : null);
+$('light').onchange = () => { store.set('lite', $('light').checked ? '1' : null); again2(); };
 $('open').onclick = $('open2').onclick = () => $('file').click();
 $('file').onchange = e => { const f = e.target.files[0]; if (f) load(f, f.name); e.target.value = ''; };
 addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) load(f, f.name); });
@@ -538,8 +538,10 @@ $('check').onclick = async () => {
 };
 
 /* ---------- start ---------- */
-$('light').checked = store.get('light') === '1';
-if (store.get('trying')) { store.set('trying', null); store.set('light', '1'); $('light').checked = true; say('The last cut did not finish, so light mode is on. You can turn it off under More.', {stay: true}); }
+// Light mode is only kept when the person chose it. After a real crash it is used for that one visit, and only the second time in a row.
+store.set('light', null); $('light').checked = store.get('lite') === '1'; const crashes = store.get('trying') ? +store.get('crashes') + 1 : 0; store.set('trying', null); store.set('crashes', crashes || null);
+if (crashes > 1) { $('light').checked = true; say('This device ran out of memory twice, so this visit uses light mode. Cuts will be rougher.', {stay: true}); }
+addEventListener('pagehide', () => store.set('trying', null)); // leaving or reloading the page is not a crash
 setModel('auto'); setTool('pan'); if (store.get('size')) $('size').value = store.get('size'); $('size').dispatchEvent(new Event('input')); ring = 0; showBg(); document.body.dataset.ready = '1';
 globalThis.claude?.use?.('downloads').then(d => downloads = d, () => {});
 globalThis.claude?.use?.('sample').then(async s => { if (s && (await s.limits()).images) { sample = s; $('ai').hidden = false; } }).catch(() => {});
