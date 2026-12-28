@@ -70,4 +70,13 @@ aside h2{font-size:15px;margin-bottom:8px}aside section+section{margin-top:14px;
 @media(hover:hover){button:hover:not(:disabled):not([aria-pressed=true]):not(.primary){background:#413d70}nav button:hover:not(:disabled){color:#fff;background:#322f59!important}.primary:hover:not(:disabled){background:#0b78cc}}
 @media(prefers-reduced-motion:reduce){*,::before,::after{animation:none!important;transition:none!important}}
 
-#samRow{margin:2px 0 10px}#samRow[hidden]{display:none}
+
+/* New, Add, Remove: the same three everywhere */
+#opRow button{display:flex;align-items:center;justify-content:center;gap:6px}#opRow button::before{content:"";width:16px;height:16px;flex:none;background:currentColor;-webkit-mask:var(--i) center/contain no-repeat;mask:var(--i) center/contain no-repeat}
+[data-op=new]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='2' stroke-dasharray='3 2.200' d='M2 2h12v12H2z'/%3E%3C/svg%3E")}[data-op=add]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath stroke='%23000' stroke-width='2.500' stroke-linecap='round' d='M8 2.500v11M2.500 8h11'/%3E%3C/svg%3E")}[data-op=take]{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath stroke='%23000' stroke-width='2.500' stroke-linecap='round' d='M2.500 8h11'/%3E%3C/svg%3E")}
+#opRow [data-op=add][aria-pressed=true]{background:#0b7a8f}#opRow [data-op=take][aria-pressed=true]{background:#b3304a}
+#pickRow{display:grid;grid-template-columns:1fr auto;gap:8px;margin:0}#pickRow[hidden]{display:none}#autoAll{min-height:46px;font-size:14px}
+#opts{gap:8px}#about{min-height:24px}.mods{margin-bottom:8px}.mods button{font-size:13px}#modAbout{min-height:3.900em}
+#view{cursor:crosshair}#view[data-with=pan]{cursor:grab}#view[data-with=brush]{cursor:none}
+@media(min-width:900px){aside #opts{min-height:214px}aside #opRow button{min-height:36px}#autoAll{min-height:38px}#guide{grid-row:1;grid-column:2}}
+@media(max-width:899px) and (max-height:500px){#opts{display:grid;grid-template-columns:1fr 1fr;align-items:center}#about{display:none}}

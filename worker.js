@@ -1,11 +1,12 @@
-import * as ort from './ort.js';
 import {keyBackground, keepParts, findBubbles, grow} from './key.js?v=5';
 import {fuse} from './fuse.js?v=5';
+import {unpack} from './pack.js?v=1';
+import {toonOut as fetchToon} from './toon.js?v=1';
 import {refineEdge, settle, solid} from './edge.js?v=5';
-ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(navigator.hardwareConcurrency > 8 ? 8 : 4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1;
-ort.env.logLevel = 'error';
-let live = null, engine = false;
-
+let ort = null, gpu = false, live = null;
+// One model runs at a time. A tap goes to the front of the line, ahead of work done in the background.
+const line = []; let going = false;
+function turn(fn, first) { return new Promise((ok, no) => { line[first ? 'unshift' : 'push']({fn, ok, no}); (async () => { if (going) return; going = true; while (line.length) { const j = line.shift(); try { j.ok(await j.fn()); } catch (e) { j.no(e); } } going = false; })(); }); }
 // Keep downloaded models on the device, so each one is only fetched once.
 const VER = 'v2-';
 const db = () => new Promise((ok, no) => { const r = indexedDB.open('render-helper', 1); r.onupgradeneeded = () => r.result.createObjectStore('f'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
@@ -25,14 +26,26 @@ async function get(paths, id, label) {
   const out = new Uint8Array(got); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
   await kept(key, out); return out;
 }
-async function boot(id) { if (!engine) { ort.env.wasm.wasmBinary = (await get(['ort.wasm'], id, 'engine')).buffer; engine = true; } }
+// Use the graphics card when the browser can reach a real one, and the processor otherwise.
+let booting = null, roomy = true; const phone = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+function boot(id) { return booting ??= (async () => {
+  let card = null; try { card = await navigator.gpu?.requestAdapter({powerPreference: 'high-performance'}); } catch {} gpu = !!card && card.features.has('shader-f16') && !card.info?.isFallbackAdapter; roomy = !phone && (navigator.deviceMemory || 8) > 4;
+  const file = gpu ? 'gpu/ort-wasm-simd-threaded.asyncify' : null, start = async () => { ort = await import(gpu ? './gpu/ort.webgpu.min.mjs' : './ort.js'); ort.env.logLevel = 'error'; ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(navigator.hardwareConcurrency > 8 ? 8 : 4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1; if (gpu) ort.env.wasm.wasmPaths = {mjs: new URL(file + '.mjs', import.meta.url).href}; ort.env.wasm.wasmBinary = (await get([gpu ? file + '.wasm' : 'ort.wasm'], id, gpu ? 'engineg' : 'engine')).buffer; };
+  await start(); self.postMessage({id, engine: gpu ? 'gpu' : 'cpu'});
+})().catch(e => { booting = null; throw e; }); }
+const pool = new Map();
+async function drop(but) { if (live) { await live.s.release(); live = null; } for (const [k, s] of pool) if (k !== but) { pool.delete(k); await s.release(); } }
+async function onCard(key, make) { // models stay on the card on a PC; a phone keeps one
+  if (pool.has(key)) return pool.get(key); if (!roomy) await drop(); else if (live) await drop(key);
+  const {net, data} = await make(), s = await ort.InferenceSession.create(net, {executionProviders: ['webgpu'], ...(data ? {externalData: [{path: 'f', data}]} : {})}); pool.set(key, s); return s;
+}
 async function session(name, n, id) {
+  await boot(id); const weights = () => get([`m/${name}-a.bin`, `m/${name}-b.bin`], id, 'model');
+  if (gpu) return onCard(name + n, async () => unpack(await get([`g/${name}-${n}h.bin`], id, 'plan'), await weights()));
   if (live?.key === name + n) return live.s;
   // One model in memory at a time: phones have little to spare.
   if (live) { await live.s.release(); live = null; }
-  await boot(id);
-  const graph = await get([`m/${name}-${n}.bin`], id, 'plan'), data = await get([`m/${name}-a.bin`, `m/${name}-b.bin`], id, 'model');
-  self.postMessage({id, stage: 'cutting'});
+  const graph = await get([`m/${name}-${n}.bin`], id, 'plan'), data = await weights();
   const s = await ort.InferenceSession.create(graph, {executionProviders: ['wasm'], externalData: [{path: 'w', data}], enableCpuMemArena: false, enableMemPattern: false});
   live = {key: name + n, s}; return s;
 }
@@ -87,9 +100,7 @@ function enlarge(p, r, bmp, N) {
 
 // One quick low-resolution look at the whole picture. It sees big shapes such as wings and weapons better than a close look does.
 async function glance(bmp, id) {
-  const N = 384, s = await session('general', N, id); self.postMessage({id, stage: 'looking'});
-  const {t, r} = prepare(bmp, 'general', N), out = await s.run({[s.inputNames[0]]: new ort.Tensor('float32', t, [1, 3, N, N])});
-  return {p: out[s.outputNames[0]].data.slice(), r, N};
+  const q = await look(bmp, 'general', 384, id, 'looking'); return {p: q.p, r: q.r, N: q.N};
 }
 function sized(bmp, max) { const k = Math.min(1, max / Math.max(bmp.width, bmp.height)), w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k)), c = new OffscreenCanvas(w, h), g = c.getContext('2d', {willReadFrequently: true}); g.imageSmoothingQuality = 'high'; g.drawImage(bmp, 0, 0, w, h); return {c, w, h, d: g.getImageData(0, 0, w, h).data}; }
 function stretch(a, w, h, W, H, z = 1) {
@@ -101,19 +112,22 @@ function stretch(a, w, h, W, H, z = 1) {
   return o;
 }
 function pixels(bmp) { const c = new OffscreenCanvas(bmp.width, bmp.height), g = c.getContext('2d', {willReadFrequently: true}); g.drawImage(bmp, 0, 0); return g.getImageData(0, 0, bmp.width, bmp.height).data; }
-async function look(bmp, name, N, id, stage) {
-  const s = await session(name, N, id); self.postMessage({id, stage});
-  const {t, r} = prepare(bmp, name, N), out = await s.run({[s.inputNames[0]]: new ort.Tensor('float32', t, [1, 3, N, N])}), p = out[s.outputNames[0]].data.slice();
+let memo = {key: null, m: new Map()};
+// If the card gives up, the processor takes over.
+const steady = fn => turn(async () => { try { return await fn(); } catch (e) { if (!gpu) throw e; gpu = false; pool.clear(); return fn(); } });
+async function look(bmp, name, N, id, stage, key) {
+  if (key && memo.key === key && memo.m.has(name + N)) { const q = memo.m.get(name + N); return {...q, p: q.p.slice()}; }
+  const {t, r} = prepare(bmp, name, N), p = await steady(async () => { const s = await session(name, N, id); if (stage) self.postMessage({id, stage}); const out = await s.run({[s.inputNames[0]]: new ort.Tensor('float32', t, [1, 3, N, N])}); return out[s.outputNames[0]].data.slice(); });
   let on = 0; for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) if (p[(r.y + y) * N + r.x + x] > .5) on++;
-  return {p, r, N, cover: on / (r.w * r.h)};
+  const q = {p, r, N, cover: on / (r.w * r.h)}; if (key) { if (memo.key !== key) memo = {key, m: new Map()}; memo.m.set(name + N, {...q, p: p.slice()}); } return q;
 }
 // Cut a look's answer out of its square and resize it.
 function answer(q, W, H) { const {r, N, p} = q, a = new Float32Array(r.w * r.h); for (let y = 0; y < r.h; y++) a.set(p.subarray((r.y + y) * N + r.x, (r.y + y) * N + r.x + r.w), y * r.w); return stretch(a, r.w, r.h, W, H); }
 const covered = m => { let on = 0; for (let i = 0; i < m.length; i++) if (m[i] > 128) on++; return on / m.length; };
 
 // Who is the character, and what belongs to them? Tested on real render requests: manga, comic covers, games, glow.
-async function smart(bmp, size, id, strong) {
-  const r = await identify(bmp, size, id, strong), W = bmp.width, H = bmp.height, s = sized(bmp, 1500), b = findBubbles(s.d, s.w, s.h).mask;
+async function smart(bmp, size, id, strong, key, mix) {
+  const r = await identify(bmp, size, id, strong, key, mix), W = bmp.width, H = bmp.height, s = sized(bmp, 1500), b = findBubbles(s.d, s.w, s.h).mask;
   const g = pixels(bmp), scale = r.scale || 1, glow = r.tint ? new Uint8Array(W * H) : null; if (glow) for (let i = 0; i < glow.length; i++) glow[i] = r.tint[i * 4 + 3] || (r.seam && r.seam[i] > .5) ? 1 : 0; r.seam = null;
   const e = refineEdge(g, W, H, r.used === 'everything' ? r.mask : settle(g, W, H, r.mask), scale, {frozen: glow, fine: r.fine}); r.fine = null; r.mask = e.mask;
   if (e.tint) { if (r.tint) { for (let i = 0; i < glow.length; i++) if (!r.tint[i * 4 + 3] && e.tint[i * 4 + 3]) for (let k = 0; k < 4; k++) r.tint[i * 4 + k] = e.tint[i * 4 + k]; } else r.tint = e.tint; }
@@ -121,20 +135,24 @@ async function smart(bmp, size, id, strong) {
   return r;
 }
 // Test module: BiRefNet, a much bigger model. Its sampling steps were rewritten to work in slices, which cut it from over 7.5 GB of memory to about 2.
-async function strongLook(bmp, id) {
-  if (live?.key !== 'max') { if (live) { await live.s.release(); live = null; } seen = null; await boot(id);
-    const net = await get(['a', 'b', 'c', 'd'].map(p => `m/max-${p}.bin`), id, 'max'); self.postMessage({id, stage: 'strong'}); live = {key: 'max', s: await ort.InferenceSession.create(net, {executionProviders: ['wasm'], enableCpuMemArena: false, enableMemPattern: false})}; }
-  self.postMessage({id, stage: 'strong'}); const N = 1024, n = N * N, c = new OffscreenCanvas(N, N), g = c.getContext('2d', {willReadFrequently: true}); g.imageSmoothingQuality = 'high'; g.drawImage(bmp, 0, 0, N, N);
+async function strongLook(bmp, id, which) {
+  const N = 1024, n = N * N, c = new OffscreenCanvas(N, N), g = c.getContext('2d', {willReadFrequently: true}); g.imageSmoothingQuality = 'high'; g.drawImage(bmp, 0, 0, N, N);
   const d = g.getImageData(0, 0, N, N).data, t = new Float32Array(3 * n), M = [.485, .456, .406], S = [.229, .224, .225]; for (let k = 0; k < 3; k++) for (let i = 0; i < n; i++) t[k * n + i] = (d[i * 4 + k] / 255 - M[k]) / S[k];
-  const s = live.s, o = (await s.run({[s.inputNames[0]]: new ort.Tensor('float32', t, [1, 3, N, N])}))[s.outputNames.at(-1)].data, p = new Float32Array(n); for (let i = 0; i < n; i++) p[i] = 1 / (1 + Math.exp(-o[i])); return {p, r: {x: 0, y: 0, w: N, h: N}, N};
+  const p = await turn(async () => { await boot(id); if (which === 'toon' && !gpu) throw new Error('ToonOut needs a graphics card and the newest Chrome or Edge');
+    const net = () => get(['a', 'b', 'c', 'd'].map(p => `m/max-${p}.bin`), id, 'max'); let s;
+    if (which === 'toon') { if (!pool.has('toon')) await drop(); s = await onCard('toon', () => fetchToon(id, get)); }
+    else if (gpu) { if (pool.has('toon')) await drop(); s = await onCard('max', async () => unpack(await get(['g/max.bin'], id, 'plan'), await net())); }
+    else { if (live?.key !== 'max') { if (live) await drop(); const b = await net(); self.postMessage({id, stage: 'strong'}); live = {key: 'max', s: await ort.InferenceSession.create(b, {executionProviders: ['wasm'], enableCpuMemArena: false, enableMemPattern: false})}; } s = live.s; }
+    self.postMessage({id, stage: which === 'toon' ? 'toon' : 'strong'}); const o = (await s.run({[s.inputNames[0]]: new ort.Tensor('float32', t, [1, 3, N, N])}))[s.outputNames.at(-1)].data, q = new Float32Array(n); for (let i = 0; i < n; i++) q[i] = which === 'toon' ? o[i] : 1 / (1 + Math.exp(-o[i])); return q; });
+  return {p, r: {x: 0, y: 0, w: N, h: N}, N};
 }
-async function identify(bmp, size, id, strong) {
+async function identify(bmp, size, id, strong, key, mix) {
   const W = bmp.width, H = bmp.height, s = sized(bmp, 1500);
   const finish = (k, a, seam) => { const full = s.w === W ? a : stretch(a, s.w, s.h, W, H), mask = new Uint8Array(W * H); for (let i = 0; i < mask.length; i++) mask[i] = full[i] * 255 + .5;
     return {mask, tint: s.w === W ? k.tint : stretch(k.tint, s.w, s.h, W, H, 4), cover: covered(mask), used: 'everything', scale: W / s.w, seam: seam && (s.w === W ? seam : stretch(seam, s.w, s.h, W, H))}; };
   const soft = q => { const mask = enlarge(q.p, q.r, bmp, q.N); return {mask, cover: covered(mask), used: 'character', scale: Math.max(W / q.r.w, H / q.r.h)}; };
-  const alone = q => ({...soft(q), used: 'strong', scale: Math.max(W, H) / 1024}); if (strong === 'maxonly') return alone(await strongLook(bmp, id));
-  const quick = await look(bmp, 'anime', 640, id, 'looking');
+  const alone = q => ({...soft(q), used: 'strong', scale: Math.max(W, H) / 1024}); if (strong && !mix) return alone(await strongLook(bmp, id, strong));
+  const quick = await look(bmp, 'anime', 640, id, 'looking', key);
   if (quick.cover > .03) self.postMessage({id, preview: enlarge(quick.p, quick.r, bmp, quick.N)});
   let who = quick;
   if (quick.cover > .03) {
@@ -150,7 +168,7 @@ async function identify(bmp, size, id, strong) {
   else who = null;
   // Monsters, machines and photos the anime model does not know go to the general one.
   const prior = who || await glance(bmp, id), p = who ? answer(who, s.w, s.h) : stretch(prior.p, prior.N, prior.N, s.w, s.h), k = keyBackground(s.d, s.w, s.h, p);
-  if (strong && !(k.ok && k.rich)) { const b = await strongLook(bmp, id); if (!who) return alone(b);
+  if (strong && !(k.ok && k.rich)) { const b = await strongLook(bmp, id, strong); if (!who) return alone(b);
     const f = fuse(s.d, s.w, s.h, p, stretch(b.p, 1024, 1024, s.w, s.h), hint), mask = enlarge(f.F, {x: 0, y: 0, w: s.w, h: s.h}, bmp, s.w);
     return {mask, cover: covered(mask), used: 'strong', core: solid(enlarge(who.p, who.r, bmp, who.N)), scale: Math.max(W, H) / 1024, fine: s.w === W ? f.fine : stretch(f.fine, s.w, s.h, W, H).map(v => v > .4 ? 1 : 0)}; }
   if (k.ok) { const q = keepParts(s.d, s.w, s.h, k, p); return finish(k, q.a, q.seam); }
@@ -171,17 +189,23 @@ async function details(bmp, s, A, Q, core, scale, id) {
 
 // Tap to select: study the picture once, then answer each tap almost at once.
 let seen = null, tapper = null;
-async function net(name, id) { return ort.InferenceSession.create(await get([`m/sam-${name}.bin`], id, 'sam'), {executionProviders: ['wasm'], enableCpuMemArena: false, enableMemPattern: false}); }
-async function study(bmp, key, id, quiet) {
-  if (seen?.key === key) return;
+async function net(name, id) { await boot(id); return ort.InferenceSession.create(await get([`m/sam-${name}.bin`], id, 'sam'), {executionProviders: ['wasm'], enableCpuMemArena: false, enableMemPattern: false}); }
+function study(bmp, key, id, quiet) { return seen?.key === key ? null : turn(async () => { try { await learn(bmp, key, id, quiet); } catch (e) { if (!gpu) throw e; gpu = false; pool.clear(); await learn(bmp, key, id, quiet); } }, !quiet); }
+async function learn(bmp, key, id, quiet) {
+  if (seen?.key === key) return; await boot(id);
+  if (gpu) { // always the same square, so the card prepares only once
+    const N = 1024, c = new OffscreenCanvas(N, N), g = c.getContext('2d', {willReadFrequently: true}), k = Math.min(1, N / Math.max(bmp.width, bmp.height)), n = N * N, t = new Float32Array(3 * n); g.imageSmoothingQuality = 'high'; g.drawImage(bmp, 0, 0, N, N); const d = g.getImageData(0, 0, N, N).data; for (let i = 0; i < n; i++) for (let q = 0; q < 3; q++) t[i + q * n] = d[i * 4 + q] / 255;
+    const s = await onCard('sam', async () => ({net: await get(['g/sam-enc.bin'], id, 'sam')})); if (!quiet) self.postMessage({id, stage: 'studying'}); const o = await s.run({[s.inputNames[0]]: new ort.Tensor('float32', t, [1, 3, N, N])}), e = o[s.outputNames[0]];
+    seen = {key, emb: new ort.Tensor('float32', e.data.slice(), e.dims), w: Math.max(1, Math.round(bmp.width * k)), h: Math.max(1, Math.round(bmp.height * k))}; tapper ??= await net('dec', id); return; }
   if (live) { await live.s.release(); live = null; }
-  await boot(id); const s = sized(bmp, 1024), n = s.w * s.h, t = new Float32Array(3 * n); for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) t[i + k * n] = s.d[i * 4 + k] / 255;
+  const s = sized(bmp, 1024), n = s.w * s.h, t = new Float32Array(3 * n); for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) t[i + k * n] = s.d[i * 4 + k] / 255;
   const e = await net('enc', id); if (!quiet) self.postMessage({id, stage: 'studying'}); const o = await e.run({[e.inputNames[0]]: new ort.Tensor('float32', t, [1, 3, s.h, s.w])});
   seen = {key, emb: o[e.outputNames[0]], w: s.w, h: s.h}; await e.release(); tapper ??= await net('dec', id);
 }
+const ask1 = f => turn(() => tapper.run(f), true);
 async function tap(bmp, {x, y, key, whole}, id) {
   await study(bmp, key, id); const {w, h, emb} = seen, W = bmp.width, H = bmp.height;
-  const o = await tapper.run({image_embeddings: emb, batched_point_coords: new ort.Tensor('float32', [x * w, y * h], [1, 1, 1, 2]), batched_point_labels: new ort.Tensor('float32', [1], [1, 1, 1]), orig_im_size: new ort.Tensor('int64', BigInt64Array.from([BigInt(h), BigInt(w)]), [2])});
+  const o = await ask1({image_embeddings: emb, batched_point_coords: new ort.Tensor('float32', [x * w, y * h], [1, 1, 1, 2]), batched_point_labels: new ort.Tensor('float32', [1], [1, 1, 1]), orig_im_size: new ort.Tensor('int64', BigInt64Array.from([BigInt(h), BigInt(w)]), [2])});
   const m = o.output_masks.data, q = o.iou_predictions.data, n = w * h, at = Math.min(h - 1, y * h | 0) * w + Math.min(w - 1, x * w | 0); let best = -1, score = -1;
   for (let i = 0; i < q.length; i++) { let on = 0; for (let j = 0; j < n; j++) if (m[i * n + j] > 0) on++; if (m[i * n + at] > 0 && on < .7 * n && on > 12 && q[i] + (whole ? 3 * on / n : 0) > score) { score = q[i] + (whole ? 3 * on / n : 0); best = i; } }
   if (best < 0) return {mask: null};
@@ -201,7 +225,7 @@ function calmed({p, w, h, pts}) {
 function fine(bmp, m, w) { const e = refineEdge(pixels(bmp), bmp.width, bmp.height, m, Math.max(1, bmp.width / w)); return {mask: e.mask, tint: e.tint}; }
 // Ask the tapping model: points or box corners in, its three guesses out.
 async function guess(coords, labels) {
-  const {w, h, emb} = seen, z = labels.length, n = w * h, o = await tapper.run({image_embeddings: emb, batched_point_coords: new ort.Tensor('float32', coords, [1, 1, z, 2]), batched_point_labels: new ort.Tensor('float32', labels, [1, 1, z]), orig_im_size: new ort.Tensor('int64', BigInt64Array.from([BigInt(h), BigInt(w)]), [2])});
+  const {w, h, emb} = seen, z = labels.length, n = w * h, o = await ask1({image_embeddings: emb, batched_point_coords: new ort.Tensor('float32', coords, [1, 1, z, 2]), batched_point_labels: new ort.Tensor('float32', labels, [1, 1, z]), orig_im_size: new ort.Tensor('int64', BigInt64Array.from([BigInt(h), BigInt(w)]), [2])});
   return Array.from(o.iou_predictions.data, (q, k) => ({q, m: o.output_masks.data.subarray(k * n, (k + 1) * n)}));
 }
 // Spots that lie deepest inside a shape, well apart from each other.
@@ -224,17 +248,17 @@ async function detail(bmp, {mask, box, key}, id) {
 
 // Who is in the picture? Every character gets a number, so one tap can pick a whole person.
 async function find(rgba, w, h, bx, me, id, grey, name) { // look for people in one cut-out figure on a plain background
-  const N = 416, s = detectors[name] ??= await ort.InferenceSession.create(await get([`m/who-${name}.bin`], id, 'who'), {executionProviders: ['wasm']}), k = Math.min(N / bx.w, N / bx.h), c = new OffscreenCanvas(bx.w, bx.h), d = new ImageData(bx.w, bx.h);
+  const N = 416, s = detectors[name] ??= await turn(async () => { await boot(id); return ort.InferenceSession.create(await get([`m/who-${name}.bin`], id, 'who'), {executionProviders: ['wasm']}); }), k = Math.min(N / bx.w, N / bx.h), c = new OffscreenCanvas(bx.w, bx.h), d = new ImageData(bx.w, bx.h);
   for (let y = 0; y < bx.h; y++) for (let x = 0; x < bx.w; x++) { const i = (bx.y + y) * w + bx.x + x, j = (y * bx.w + x) * 4; for (let q = 0; q < 3; q++) d.data[j + q] = me(i) ? rgba[i * 4 + q] : grey; d.data[j + 3] = 255; } c.getContext('2d').putImageData(d, 0, 0);
   const o = new OffscreenCanvas(N, N), g = o.getContext('2d', {willReadFrequently: true}); g.fillStyle = 'rgb(114,114,114)'; g.fillRect(0, 0, N, N); g.imageSmoothingQuality = 'high'; g.drawImage(c, 0, 0, bx.w * k, bx.h * k);
   const p = g.getImageData(0, 0, N, N).data, n = N * N, t = new Float32Array(3 * n); for (let i = 0; i < n; i++) { t[i] = p[i * 4 + 2]; t[i + n] = p[i * 4 + 1]; t[i + 2 * n] = p[i * 4]; }
-  const r = (await s.run({[s.inputNames[0]]: new ort.Tensor('float32', t, [1, 3, N, N])}))[s.outputNames[0]].data, out = []; let a = 0;
+  const r = (await turn(() => s.run({[s.inputNames[0]]: new ort.Tensor('float32', t, [1, 3, N, N])})))[s.outputNames[0]].data, out = []; let a = 0;
   for (const st of [8, 16, 32]) { const m = N / st; for (let y = 0; y < m; y++) for (let x = 0; x < m; x++, a += 85) { const q = r[a + 4] * r[a + 5]; if (q < .17) continue; const W = Math.exp(r[a + 2]) * st / k, H = Math.exp(r[a + 3]) * st / k; out.push({x: bx.x + (r[a] + x) * st / k - W / 2, y: bx.y + (r[a + 1] + y) * st / k - H / 2, w: W, h: H, q}); } }
   return out;
 }
 const detectors = {}, both = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
 async function crowd(bmp, {mask, full, key}, id) {
-  const {w, h, d} = sized(bmp, 1024), W = bmp.width, H = bmp.height, n = w * h, on = new Uint8Array(n), lab = new Int32Array(n), st = new Int32Array(n), comp = [null]; await boot(id);
+  const {w, h, d} = sized(bmp, 1024), W = bmp.width, H = bmp.height, n = w * h, on = new Uint8Array(n), lab = new Int32Array(n), st = new Int32Array(n), comp = [null];
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) on[y * w + x] = mask[Math.min(H - 1, (y + .5) * H / h | 0) * W + Math.min(W - 1, (x + .5) * W / w | 0)] > 90 ? 1 : 0;
   for (let s = 0; s < n; s++) { if (!on[s] || lab[s]) continue; const id = comp.length, b = {x: w, y: h, X: 0, Y: 0, n: 0}; let top = 0; st[top++] = s; lab[s] = id;
     while (top) { const i = st[--top], x = i % w, y = i / w | 0; b.n++; if (x < b.x) b.x = x; if (x > b.X) b.X = x; if (y < b.y) b.y = y; if (y > b.Y) b.Y = y; for (const j of [x ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) if (j >= 0 && j < n && on[j] && !lab[j]) { lab[j] = id; st[top++] = j; } } b.w = b.X - b.x + 1; b.h = b.Y - b.y + 1; comp.push(b); }
@@ -289,7 +313,7 @@ async function lasso(bmp, {pts, v, key}, id) {
     // A few well-spread points deep inside the outline.
     const deep = [], left = sd.slice(); for (let k = 0; k < 3; k++) { let at = 0; for (let i = 1; i < n; i++) if (left[i] > left[at]) at = i; const r = left[at]; if (r <= 1) break; const X = at % w, Y = at / w | 0; deep.push(X, Y);
       const R = Math.max(8, r * 1.5); for (let y = Math.max(0, Y - R | 0); y < Math.min(h, Y + R); y++) for (let x = Math.max(0, X - R | 0); x < Math.min(w, X + R); x++) if ((x - X) ** 2 + (y - Y) ** 2 < R * R) left[y * w + x] = -1; }
-    const ask = async more => { const q = [...box, ...more], z = q.length / 2, o = await tapper.run({image_embeddings: emb, batched_point_coords: new ort.Tensor('float32', q, [1, 1, z, 2]), batched_point_labels: new ort.Tensor('float32', [2, 3, ...Array(z - 2).fill(1)], [1, 1, z]), orig_im_size: new ort.Tensor('int64', BigInt64Array.from([BigInt(h), BigInt(w)]), [2])});
+    const ask = async more => { const q = [...box, ...more], z = q.length / 2, o = await ask1({image_embeddings: emb, batched_point_coords: new ort.Tensor('float32', q, [1, 1, z, 2]), batched_point_labels: new ort.Tensor('float32', [2, 3, ...Array(z - 2).fill(1)], [1, 1, z]), orig_im_size: new ort.Tensor('int64', BigInt64Array.from([BigInt(h), BigInt(w)]), [2])});
       // Each guess and its opposite compete. The wanted thing fills the loop but rarely runs along the drawn line; background does.
       const m = o.output_masks.data, s = o.iou_predictions.data; let best = null;
       for (let k = 0; k < s.length; k++) for (const f of [1, -1]) {
@@ -310,17 +334,14 @@ async function lasso(bmp, {pts, v, key}, id) {
   return {mask: enlarge(p, {x: 0, y: 0, w, h}, bmp, w)};
 }
 async function cut(bmp, name, N, id) {
-  const s = await session(name, N, id); self.postMessage({id, stage: 'cutting'});
-  const {t, r} = prepare(bmp, name, N), x = new ort.Tensor('float32', t, [1, 3, N, N]), out = await s.run({[s.inputNames[0]]: x});
-  const mask = enlarge(out[s.outputNames[0]].data, r, bmp, N);
+  const q = await look(bmp, name, N, id, 'cutting'), mask = enlarge(q.p, q.r, bmp, N);
   let on = 0; for (let i = 0; i < mask.length; i++) if (mask[i] > 128) on++;
   return {mask, cover: on / mask.length};
 }
 // Upscale in small tiles. The network always works at 4x; smaller steps are averaged down from that, which also cleans up JPEG noise.
 async function upscale(bmp, mask, kind, f, id) {
-  if (live?.key !== 'up' + kind) {
-    if (live) { await live.s.release(); live = null; }
-    await boot(id); const net = await get([`m/up-${kind}.bin`], id, 'up');
+  await boot(id); if (live?.key !== 'up' + kind) {
+    await drop(); const net = await get([`m/up-${kind}.bin`], id, 'up');
     live = {key: 'up' + kind, s: await ort.InferenceSession.create(net, {executionProviders: ['wasm'], enableCpuMemArena: false, enableMemPattern: false})};
   }
   const s = live.s, W = bmp.width, H = bmp.height, OW = W * f, OH = H * f, T = 112, P = 12, N = T + 2 * P, M = N * 4, step = 4 / f;
@@ -361,8 +382,24 @@ async function upscale(bmp, mask, kind, f, id) {
   }
   return {rgb: out, mask: om, w: OW, h: OH};
 }
-self.onmessage = async ({data: {id, bmp, model, size, fallback, up, pick, rope, zoom, people, polish, snap}}) => {
-  const job = snap ? () => fine(bmp, enlarge(calmed(snap), {x: 0, y: 0, w: snap.w, h: snap.h}, bmp, snap.w), snap.w * 1.5) : polish ? () => fine(bmp, polish, 1024) : zoom ? () => detail(bmp, zoom, id) : people ? () => crowd(bmp, people, id) : null; if (job) { try { self.postMessage({id, ...await job()}); } catch (e) { self.postMessage({id, error: String(e?.message || e)}); } return bmp.close(); }
+// Pen: a scribble over something. The answer has to cover the whole stroke, not just one spot of it.
+async function scribble(bmp, {pts, key}, id) {
+  await study(bmp, key, id); const {w, h} = seen, n = w * h, step = Math.max(1, (pts.length - 1) / 5), P = []; for (let i = 0; i < pts.length && P.length < 12; i += step) { const [x, y] = pts[Math.round(i)] || pts.at(-1); P.push(x * w, y * h); }
+  const all = pts.map(([x, y]) => Math.min(h - 1, Math.max(0, y * h | 0)) * w + Math.min(w - 1, Math.max(0, x * w | 0))); let best = null; for (const {q, m} of await guess(P, Array(P.length / 2).fill(1))) { let on = 0, hit = 0; for (let i = 0; i < n; i++) if (m[i] > 0) on++; for (const i of all) if (m[i] > 0) hit++; const v = q + 1.5 * hit / all.length - (on > .85 * n ? 1 : 0); if (on > 12 && (!best || v > best.v)) best = {v, m}; }
+  if (!best) return {mask: null}; const p = new Float32Array(n); for (let i = 0; i < n; i++) p[i] = Math.max(0, Math.min(1, best.m[i] / 4 + .5)); return fine(bmp, enlarge(p, {x: 0, y: 0, w, h}, bmp, w), w);
+}
+// Everything a tap could need, worked out while the person is still looking at the picture.
+let now = null;
+async function prep(bmp, {key, size, strong, mix}, id) {
+  now = key; const old = () => now !== key; const quick = await look(bmp, 'anime', 640, id, null, key); if (old()) return {stale: true};
+  self.postMessage({id, guess: solid(enlarge(quick.p, quick.r, bmp, quick.N)), cover: quick.cover}); await study(bmp, key, id, true); if (old()) return {stale: true}; self.postMessage({id, studied: true});
+  return smart(bmp, size, id, strong, key, mix);
+}
+// On a return visit the models are already here, so get them running before a picture is opened.
+async function warm(id) { if (!await kept('m/anime-a.bin,m/anime-b.bin')) return {cold: true}; const c = new OffscreenCanvas(64, 64); c.getContext('2d').fillRect(0, 0, 64, 64); const b = c.transferToImageBitmap(); await look(b, 'anime', 640, id); if (gpu) { await study(b, 'warm', id, true); if (roomy) { await look(b, 'anime', 1024, id); await look(b, 'general', 384, id); } } return {warm: true}; }
+self.onmessage = async ({data: {id, bmp, model, size, fallback, up, pick, rope, zoom, people, polish, snap, pen, ready, heat, mix}}) => {
+  if (heat) { try { self.postMessage({id, ...await warm(id)}); } catch (e) { self.postMessage({id, error: String(e?.message || e)}); } return; }
+  const job = ready ? () => prep(bmp, ready, id) : pen ? () => scribble(bmp, pen, id) : snap ? () => fine(bmp, enlarge(calmed(snap), {x: 0, y: 0, w: snap.w, h: snap.h}, bmp, snap.w), snap.w * 1.5) : polish ? () => fine(bmp, polish, 1024) : zoom ? () => detail(bmp, zoom, id) : people ? () => crowd(bmp, people, id) : null; if (job) { try { self.postMessage({id, ...await job()}); } catch (e) { self.postMessage({id, error: String(e?.message || e)}); } return bmp.close(); }
   if (rope) { try { const r = await lasso(bmp, rope, id); self.postMessage({id, ...r}, r.mask ? [r.mask.buffer] : []); } catch (e) { self.postMessage({id, error: String(e?.message || e)}); } return bmp.close(); }
   if (pick) { try { const r = pick.only ? (await study(bmp, pick.key, id), {ready: true}) : await tap(bmp, pick, id); self.postMessage({id, ...r}, r.mask ? [r.mask.buffer] : []); } catch (e) { self.postMessage({id, error: String(e?.message || e)}); } return bmp.close(); }
   if (up) {
@@ -371,7 +408,7 @@ self.onmessage = async ({data: {id, bmp, model, size, fallback, up, pick, rope, 
     return bmp.close();
   }
   try {
-    if (model === 'auto' || model.startsWith('max')) { const r = await smart(bmp, size, id, model === 'auto' ? null : model); return self.postMessage({id, ...r}, [r.mask.buffer]); }
+    if (model === 'auto' || model === 'max' || model === 'toon') { const r = await smart(bmp, size, id, model === 'auto' ? null : model, null, mix); return self.postMessage({id, ...r}, [r.mask.buffer]); }
     let used = model, r = await cut(bmp, model, size, id);
     if (fallback && r.cover < .01) { const alt = model === 'anime' ? 'general' : 'anime', q = await cut(bmp, alt, size, id); if (q.cover > r.cover * 2) { r = q; used = alt; } }
     const e = fine(bmp, settle(pixels(bmp), bmp.width, bmp.height, r.mask), size); self.postMessage({id, mask: e.mask, tint: e.tint, cover: r.cover, used}, [e.mask.buffer]);
