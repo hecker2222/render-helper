@@ -1,4 +1,6 @@
 """Turns a picture into a mask: white is the character, black is background."""
+import ctypes
+import gc
 import io
 import threading
 import warnings
@@ -47,6 +49,15 @@ def read(data):
     return im.convert("RGB")
 
 
+def tidy():
+    """Hands freed memory back to the system, which Python does not do by itself on Linux."""
+    gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
+
+
 class Cutter:
     """Three full-size models look at the picture, then fuse() settles their differences."""
 
@@ -73,6 +84,8 @@ class Cutter:
             net = self.nets.get(name) or load(self.weights[name])
             y = net(x)[0, 0].float()
         del net
+        if not self.nets:
+            tidy()
         y = torch.nan_to_num(y).clamp(0, 1).cpu().numpy()
         return np.clip(cv2.resize(y, im.size, interpolation=cv2.INTER_CUBIC), 0, 1)
 
