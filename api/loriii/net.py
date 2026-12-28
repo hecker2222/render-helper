@@ -24,8 +24,9 @@ class DeformConv(nn.Module):
         self.regular_conv = nn.Conv2d(cin, cout, k, padding=k // 2, bias=False)
 
     def forward(self, x):
-        mask = 2.0 * torch.sigmoid(self.modulator_conv(x))
-        return deform_conv2d(x, self.offset_conv(x), self.regular_conv.weight, padding=self.padding, mask=mask)
+        mask, offset = 2.0 * torch.sigmoid(self.modulator_conv(x)), self.offset_conv(x)
+        with torch.autocast(x.device.type, enabled=False):  # this step has no half precision version everywhere
+            return deform_conv2d(x.float(), offset.float(), self.regular_conv.weight, padding=self.padding, mask=mask.float())
 
 
 class DeformBlock(nn.Module):

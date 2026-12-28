@@ -5,3 +5,4 @@ numpy
 pillow
 fastapi
 uvicorn
+opencv-python-headless

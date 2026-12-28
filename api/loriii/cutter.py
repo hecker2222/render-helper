@@ -3,13 +3,14 @@ import io
 import threading
 import warnings
 
+import cv2
 import numpy as np
 import torch
 from PIL import Image, ImageOps
 
+from .fuse import fuse
 from .net import load
 
-SIDE = 1024
 MAX_PIXELS = 25_000_000
 FORMATS = ("PNG", "JPEG", "WEBP")
 MEAN = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
@@ -47,36 +48,61 @@ def read(data):
 
 
 class Cutter:
+    """Three full-size models look at the picture, then fuse() settles their differences."""
+
     def __init__(self, weights, device=None):
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        self.half = self.device == "cuda"
-        self.net = load(weights).to(self.device)
+        if self.device == "cuda":
+            self.kind = torch.bfloat16 if torch.cuda.is_bf16_supported(including_emulation=False) else torch.float16
+        else:
+            self.kind = torch.bfloat16
+        # A graphics card holds all three. Without one they are loaded in turn, to fit in ordinary memory.
+        self.weights = weights
+        self.nets = {name: load(path).to(self.device) for name, path in weights.items()} if self.device == "cuda" else {}
         self.lock = threading.Lock()
 
-    def look(self, im):
-        x = torch.from_numpy(np.asarray(im.resize((SIDE, SIDE), Image.BICUBIC)).copy()).permute(2, 0, 1) / 255.0
+    def look(self, im, name):
+        if name == "general":  # trained on squares
+            size = (1024, 1024)
+        else:  # the others keep the shape of the picture
+            k = (1440 if name == "high" else 1024) / (im.width * im.height) ** 0.5
+            size = tuple(min(2560, max(256, round(v * k / 32) * 32)) for v in im.size)
+        x = torch.from_numpy(np.asarray(im.resize(size, Image.BICUBIC)).copy()).permute(2, 0, 1) / 255.0
         x = ((x - MEAN) / STD)[None].to(self.device)
-        with self.lock, torch.inference_mode(), torch.autocast(self.device, dtype=torch.float16, enabled=self.half):
-            y = self.net(x)[0, 0]
-        y = Image.fromarray((y.float().cpu().numpy() * 255 + 0.5).astype("uint8"))
-        return y.resize(im.size, Image.BICUBIC)
+        with torch.inference_mode(), torch.autocast(self.device, dtype=self.kind):
+            net = self.nets.get(name) or load(self.weights[name])
+            y = net(x)[0, 0].float()
+        del net
+        y = torch.nan_to_num(y).clamp(0, 1).cpu().numpy()
+        return np.clip(cv2.resize(y, im.size, interpolation=cv2.INTER_CUBIC), 0, 1)
 
-    def cut(self, im):
-        mask = self.look(im)
-        # A small character gets a second, closer look, so fingers and hair are not lost.
-        box = mask.point(lambda v: 255 if v > 100 else 0).getbbox()
-        if box:
-            w, h = box[2] - box[0], box[3] - box[1]
-            m = int(max(w, h) * 0.12) + 8
-            near = (max(0, box[0] - m), max(0, box[1] - m), min(im.width, box[2] + m), min(im.height, box[3] + m))
-            nw, nh = near[2] - near[0], near[3] - near[1]
-            if nw * nh < 0.5 * im.width * im.height and max(im.size) > 700 and min(nw, nh) >= 64:
-                close = np.asarray(self.look(im.crop(near))).astype("float32")
-                first = np.asarray(mask.crop(near)).astype("float32")
-                # Only trusted if it sees the same character as the first look.
-                a, b = first > 128, close > 128
-                if (a & b).sum() > 0.8 * max(1, (a | b).sum()):
-                    out = Image.new("L", im.size, 0)
-                    out.paste(Image.fromarray(close.astype("uint8")), near[:2])
-                    return out
-        return mask
+    def cut(self, im, log=None):
+        with self.lock:
+            first = self.look(im, "general")
+            near = self.closer(im, first)
+            if near:  # a small character is cut from close up, so fingers and hair are not lost
+                part = im.crop(near)
+                masks = [self.look(part, name) for name in self.weights]
+                before = first[near[1] : near[3], near[0] : near[2]] > 0.5
+                after = np.median(np.stack(masks), 0) > 0.5
+                if (before & after).sum() > 0.7 * max(1, (before | after).sum()):
+                    out = np.zeros_like(first)
+                    out[near[1] : near[3], near[0] : near[2]] = fuse(np.asarray(part), masks, log)
+                    return self.picture(out)
+            masks = [first] + [self.look(im, name) for name in self.weights if name != "general"]
+            return self.picture(fuse(np.asarray(im), masks, log))
+
+    @staticmethod
+    def closer(im, mask):
+        ys, xs = np.nonzero(mask > 0.4)
+        if not len(xs) or max(im.size) <= 700:
+            return None
+        x0, x1, y0, y1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
+        m = int(max(x1 - x0, y1 - y0) * 0.25) + 8
+        near = (int(max(0, x0 - m)), int(max(0, y0 - m)), int(min(im.width, x1 + m)), int(min(im.height, y1 + m)))
+        w, h = near[2] - near[0], near[3] - near[1]
+        return near if w * h < 0.5 * im.width * im.height and min(w, h) >= 64 else None
+
+    @staticmethod
+    def picture(mask):
+        return Image.fromarray((mask * 255 + 0.5).astype("uint8"))

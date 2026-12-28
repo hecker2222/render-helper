@@ -1,7 +1,7 @@
 # LoRIII Cut
 
 Cuts characters out of pictures. Made for [Render Helper](https://hecker2222.github.io/render-helper/).
-It runs the full BiRefNet model, which is too heavy for a phone browser.
+Three full-size BiRefNet models look at the picture and a set of rules settles their differences (`loriii/fuse.py`). That is too heavy for a phone browser.
 
 ## Use
 
@@ -23,7 +23,7 @@ Each visitor gets 6 cuts a minute and 60 a day. Pictures are never saved.
 
 ```
 pip install -r requirements.txt
-python run_local.py
+python run_local.py   # downloads 1.8 GB once; needs about 6 GB of free memory
 ```
 
 ## Credits

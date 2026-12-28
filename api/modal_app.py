@@ -13,21 +13,22 @@ def download():
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
-    .pip_install("torch==2.8.0", "torchvision==0.23.0", "timm==1.0.32", "numpy>=2,<3", "pillow>=11,<14", "fastapi>=0.115,<1")
+    .pip_install("torch==2.8.0", "torchvision==0.23.0", "timm==1.0.32", "numpy>=2,<3", "pillow>=11,<14", "opencv-python-headless>=4.10,<6", "fastapi>=0.115,<1")
     .add_local_python_source("loriii", copy=True)
     .run_function(download)
 )
 app = modal.App("loriii-cut", image=image)
 
 
-@app.cls(gpu="T4", memory=4096, max_containers=1, scaledown_window=60, timeout=120)
+@app.cls(gpu="T4", memory=8192, max_containers=1, scaledown_window=60, timeout=180)
 @modal.concurrent(max_inputs=20)
 class LoRIIICut:
     @modal.enter()
     def start(self):
         from loriii.cutter import Cutter
+        from loriii.weights import fetch
 
-        self.cutter = Cutter("/weights/birefnet-general.pth")
+        self.cutter = Cutter(fetch("/weights"))
 
     @modal.asgi_app(label="loriii-cut")
     def web(self):

@@ -9,13 +9,16 @@ import io
 import time
 from collections import defaultdict, deque
 
+import numpy as np
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
+from PIL import Image
 
 from . import __version__
 from .cutter import BadPicture, read
+from .fuse import own_color
 
 MAX_BYTES = 12_000_000
 SITES = ["https://hecker2222.github.io"]
@@ -81,8 +84,8 @@ def build(get_cutter, sites=SITES, per_minute=6, per_day=60, everyone_per_day=15
             mask = get_cutter().cut(im)
             result = mask
             if out == "render":
-                result = im.convert("RGBA")
-                result.putalpha(mask)
+                m = np.asarray(mask)
+                result = Image.fromarray(np.dstack([own_color(np.asarray(im), m / 255.0), m]))
             f = io.BytesIO()
             result.save(f, "PNG", compress_level=4)
             return f.getvalue()
