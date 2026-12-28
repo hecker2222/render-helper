@@ -1,0 +1,7 @@
+torch>=2.8
+torchvision
+timm
+numpy
+pillow
+fastapi
+uvicorn
