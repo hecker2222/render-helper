@@ -1,9 +1,0 @@
-// Speed test with made-up weights. Downloads nothing but this site's own files.
-const say = m => postMessage(m);
-onmessage = async ({data: Ns}) => { const B = new URL('../', import.meta.url).href; try {
-  const ad = await navigator.gpu.requestAdapter({powerPreference: 'high-performance'}); say('card ' + ad.info.architecture);
-  const O = await import(B + 'gpu/ort.webgpu.min.mjs'); O.env.logLevel = 'error'; O.env.wasm.numThreads = 1; O.env.wasm.wasmPaths = {mjs: B + 'gpu/ort-wasm-simd-threaded.asyncify.mjs'}; O.env.wasm.wasmBinary = await (await fetch(B + 'gpu/ort-wasm-simd-threaded.asyncify.wasm')).arrayBuffer();
-  for (const N of Ns) { const p = new Uint8Array(await (await fetch(B + 'g/lor-' + N + '.bin?t=' + Date.now())).arrayBuffer()), v = new DataView(p.buffer), J = v.getUint32(0, true), L = v.getUint32(4, true), P = JSON.parse(new TextDecoder().decode(p.subarray(8, 8 + J))), net = p.slice(8 + J, 8 + J + L), d = new Uint8Array(P.size), u = new Uint16Array(d.buffer); for (let i = 0; i < u.length; i++) { const h = Math.imul(i, 2654435761) >>> 0; u[i] = 0x2400 | (h >>> 7 & 1023) | (h >>> 16 & 1) << 15; }
-    let t = performance.now(); const s = await O.InferenceSession.create(net, {executionProviders: ['webgpu'], externalData: [{path: 'f', data: d}]}); say(N + ' created ' + Math.round(performance.now() - t)); const x = new Float32Array(3 * N * N); for (let i = 0; i < x.length; i++) x[i] = Math.sin(i * .001) * 2;
-    t = performance.now(); const o = (await s.run({[s.inputNames[0]]: new O.Tensor('float32', x, [1, 3, N, N])}))[s.outputNames[0]].data; let nan = 0; for (const q of o) if (q !== q) nan++; say(N + ' run ' + Math.round(performance.now() - t) + ' ms, nan ' + nan + ', ' + o[1000].toFixed(5)); await s.release(); say(N + ' released'); }
-} catch (e) { say('FAIL ' + String(e.message || e).slice(0, 700)); } say('end'); };

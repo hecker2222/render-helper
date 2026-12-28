@@ -1,4 +1,0 @@
-<!doctype html><meta charset="utf-8"><title>Card test</title><pre id="o"></pre><script type="module">
-const N=location.hash.slice(1).split(',').map(Number),L=t=>{const a=JSON.parse(localStorage.getItem('rh-test')||'[]');a.push(new Date().toISOString().slice(11,19)+' '+t);localStorage.setItem('rh-test',JSON.stringify(a.slice(-40)));document.getElementById('o').textContent=a.join('\n')};
-const w=new Worker('w.js?r='+Date.now(),{type:'module'});w.onmessage=e=>L(e.data);w.onerror=e=>L('worker error '+e.message);L('start '+N);if(N[0])w.postMessage(N);
-</script>

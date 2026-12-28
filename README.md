@@ -12,6 +12,7 @@ IS-Net / DIS (Xuebin Qin et al., Apache 2.0), anime-segmentation (SkyTNT, Apache
 
 On a computer with a graphics card (WebGPU), the models run there; otherwise they run on the processor. The unpacked plans for the card are in `g/`, the engine is ONNX Runtime Web (MIT) in `gpu/`.
 
-Two test modules are not part of this repository. When one is switched on, the visitor's browser downloads it from Hugging Face:
+Three modules are not part of this repository. When one is switched on, the visitor's browser downloads it from Hugging Face:
+- LoRIII Cut: `ZhengPeng7/BiRefNet`, `BiRefNet_dynamic` and `BiRefNet_HR` by Peng Zheng et al. (MIT). `g/lor-*.bin` (the same network rewritten in slices), `loriii.js` and `loriii-fuse.js` (how the three answers are settled) are ours.
 - SAM 3, `onnx-community/sam3-tracker-ONNX`, through Transformers.js (Apache 2.0). SAM 3 is made by Meta and comes with Meta's own SAM License.
 - ToonOut by Matteo Muratori and Joel Seytre (MIT), as published in `sprited/birefnet-toonout-onnx`. Only `g/toon.bin`, a plan that runs the same steps in slices, is ours.
