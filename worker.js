@@ -127,12 +127,12 @@ const covered = m => { let on = 0; for (let i = 0; i < m.length; i++) if (m[i] >
 
 // Who is the character, and what belongs to them? Tested on real render requests: manga, comic covers, games, glow.
 async function smart(bmp, size, id, strong, key, mix) {
-  const r = await identify(bmp, size, id, strong, key, mix), W = bmp.width, H = bmp.height, s = sized(bmp, 1500), b = findBubbles(s.d, s.w, s.h).mask;
+  let gaveUp = false; const r = await identify(bmp, size, id, strong, key, mix).catch(e => { if (!e.unsure) throw e; gaveUp = true; return identify(bmp, size, id, null, key, true); }), W = bmp.width, H = bmp.height, s = sized(bmp, 1500), b = findBubbles(s.d, s.w, s.h).mask;
   const g = pixels(bmp), scale = r.scale || 1, glow = r.tint ? new Uint8Array(W * H) : null; if (glow) for (let i = 0; i < glow.length; i++) glow[i] = r.tint[i * 4 + 3] || (r.seam && r.seam[i] > .5) ? 1 : 0; r.seam = null;
   const e = refineEdge(g, W, H, r.used === 'everything' ? r.mask : settle(g, W, H, r.mask), scale, {frozen: glow, fine: r.fine}); r.fine = null; r.mask = e.mask;
   if (e.tint) { if (r.tint) { for (let i = 0; i < glow.length; i++) if (!r.tint[i * 4 + 3] && e.tint[i * 4 + 3]) for (let k = 0; k < 4; k++) r.tint[i * 4 + k] = e.tint[i * 4 + k]; } else r.tint = e.tint; }
   if (b) { const m = s.w === W ? b : stretch(b, s.w, s.h, W, H); for (let i = 0; i < r.mask.length; i++) if (m[i] > .3) r.mask[i] = 0; r.cover = covered(r.mask); }
-  return r;
+  if (gaveUp) r.gaveUp = true; return r;
 }
 // Test module: BiRefNet, a much bigger model. Its sampling steps were rewritten to work in slices, which cut it from over 7.5 GB of memory to about 2.
 async function strongLook(bmp, id, which) {
@@ -144,6 +144,8 @@ async function strongLook(bmp, id, which) {
     else if (gpu) { if (pool.has('toon')) await drop(); s = await onCard('max', async () => unpack(await get(['g/max.bin'], id, 'plan'), await net())); }
     else { if (live?.key !== 'max') { if (live) await drop(); const b = await net(); self.postMessage({id, stage: 'strong'}); live = {key: 'max', s: await ort.InferenceSession.create(b, {executionProviders: ['wasm'], enableCpuMemArena: false, enableMemPattern: false})}; } s = live.s; }
     self.postMessage({id, stage: which === 'toon' ? 'toon' : 'strong'}); const o = (await s.run({[s.inputNames[0]]: new ort.Tensor('float32', t, [1, 3, N, N])}))[s.outputNames.at(-1)].data, q = new Float32Array(n); for (let i = 0; i < n; i++) q[i] = which === 'toon' ? o[i] : 1 / (1 + Math.exp(-o[i])); return q; });
+  // On some very busy pictures ToonOut cannot decide and answers with a ghost of everything. Then the normal cutter does it.
+  let mid = 0; for (let i = 0; i < n; i++) if (p[i] > .1 && p[i] < .9) mid++; if (mid > .45 * n) throw Object.assign(new Error('unsure'), {unsure: true});
   return {p, r: {x: 0, y: 0, w: N, h: N}, N};
 }
 async function identify(bmp, size, id, strong, key, mix) {

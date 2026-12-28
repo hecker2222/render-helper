@@ -15,7 +15,7 @@ function say(text, {stay = false, part} = {}) {
 }
 
 /* ---------- cutting (in a worker, on this device) ---------- */
-const worker = new Worker(new URL('worker.js?v=10', import.meta.url), {type: 'module'}), waiting = new Map();
+const worker = new Worker(new URL('worker.js?v=11', import.meta.url), {type: 'module'}), waiting = new Map();
 let seq = 0;
 const TOTAL = {engine: 14.85e6, engineg: 28.75e6, model: 44.07e6, max: 64.85e6, sam: 13.92e6, toon: 492.4e6}, WHAT = {engineg: 'Getting the cutter ready', sam: 'Getting the cutter ready', toon: 'Downloading ToonOut, 492 MB, first time only', max: 'Downloading the strong model, 65 MB, first time only', engine: 'Getting the cutter ready', model: 'Downloading an AI model, 44 MB, first time only'}; let kind = 'art';
 worker.onmessage = ({data}) => {
@@ -77,7 +77,7 @@ function ready(mine) {
   const t = performance.now(); let shown = false; const strong = STRONG[model] ? model : null;
   const quiet = (text, k) => { if (S === mine && (wanted || (!S.guess && k < .98))) { shown = true; say(text, {stay: true, part: k}); } };
   return send({ready: {key: S.id, size: $('light').checked ? 768 : 1024, strong, mix: $('mix').checked}}, '', null, {quiet, preview: d => { if (S !== mine) return; if (d.guess) { S.guess = d.guess; S.cover = d.cover; document.body.dataset.guess = Math.round(performance.now() - t); if (shown) { shown = false; say(''); } S.gotGuess(); } if (d.studied) { S.studied = S.id; document.body.dataset.studied = Math.round(performance.now() - t); S.gotStudy(); } }}).then(r => {
-    store.set('trying', null); if (S !== mine || r.stale) return; S.ready = r.mask; S.readyTint = r.tint || null; S.gotGuess(); S.gotStudy(); document.body.dataset.cut = JSON.stringify({sec: Math.round((performance.now() - t) / 100) / 10, cover: r.cover, used: r.used}); if (shown) say('');
+    store.set('trying', null); if (S !== mine || r.stale) return; S.ready = r.mask; S.gaveUp = !!r.gaveUp; S.readyTint = r.tint || null; S.gotGuess(); S.gotStudy(); document.body.dataset.cut = JSON.stringify({sec: Math.round((performance.now() - t) / 100) / 10, cover: r.cover, used: r.used}); if (shown) say('');
     if (S.lift && S.lift.version === S.version) { const m = partOf(S.ready, S.lift.x, S.lift.y); if (m) better(S.lift, m, S.readyTint); } return lookForPeople(r.core);
   }).catch(e => { store.set('trying', null); if (S !== mine) return; S.gotGuess(); S.gotStudy(); S.broken = e; if (strong) { failed(e); return prepare(); } say('The cutter could not start: ' + e.message, {stay: true}); });
 }
@@ -141,7 +141,7 @@ async function pressSam(points, how, at, big) {
   try { await samStudy(); if (S !== mine) return; let p, w = 288, h = 288, score = 0, list = how === 'add' ? (S.sams || []).filter(o => o.version <= S.version) : [], taps = points;
     if (how === 'take') { const was = S.fresh ? new Float32Array(w * h).fill(1) : shrunken(S.mask, w, h), r = await samSend({points, big, was}); p = r.p.map((v, i) => Math.max(0, was[i] - v)); score = r.score; }
     else { const r = await samSend({points, big, others: big ? list.map(({pts, p, w, h}) => ({pts, p, w, h})) : []}); p = r.p; score = r.score; if (r.into >= 0) { taps = [...list[r.into].pts, ...points]; list.splice(r.into, 1); } if (big) list = [...list, {pts: taps, p, w, h}]; }
-    const r = await send({snap: {p, w, h, pts: taps.filter(q => q[2])}}, '', null, {quiet: () => {}}); if (S !== mine) return; wave(); apply(r.mask, how, at, r.tint); S.sams = how === 'take' ? S.sams : list.map(o => ({...o, version: S.version})); document.body.dataset.samTap = JSON.stringify({ms: Math.round(performance.now() - t), score, op: how}); say('');
+    const r = await send({snap: {p, w, h, pts: taps.filter(q => q[2])}}, '', null, {quiet: () => {}}); if (S !== mine) return; wave(); apply(r.mask, how, at, r.tint); if (how === 'new') setPart(true); S.sams = how === 'take' ? S.sams : list.map(o => ({...o, version: S.version})); document.body.dataset.samTap = JSON.stringify({ms: Math.round(performance.now() - t), score, op: how}); say('');
   } catch (e) { samFail(e); } finally { wave(); setBusy(false); }
 }
 // Lasso: draw a rough outline and it is applied at once. The slider changes the edge of the last loop.
@@ -188,7 +188,7 @@ const STRONG = {max: 'BiRefNet', toon: 'ToonOut'};
 async function cutAll(at) {
   if (!S || busy) return; dropRope(); const mine = S; setBusy(true); const t = performance.now();
   try { if (!S.ready) { wanted++; pace(STRONG[model] ? STRONG[model] + ' at work' : 'Cutting', STRONG[model] ? 'strong' : 'cutting'); await S.steps?.done; wanted--; } paced(); if (S !== mine) return; if (!S.ready) return; if (S.ready.every(v => v < 100)) return say('No character found. Draw over them with the Pen.');
-    apply(S.ready, 'new', at, S.readyTint); say(''); document.body.dataset.all = Math.round(performance.now() - t);
+    apply(S.ready, 'new', at, S.readyTint); say(S.gaveUp && STRONG[model] ? STRONG[model] + ' could not decide on this picture, so this is the normal cut. Another module may do better.' : ''); document.body.dataset.all = Math.round(performance.now() - t);
   } catch (e) { failed(e); } finally { paced(); setBusy(false); }
 }
 // Another model was chosen: prepare again, and refresh the cut if there is one.
@@ -227,7 +227,7 @@ async function load(blob, name) {
   setPicture(w, h, src, rgb, mask); $('empty').hidden = true; document.body.classList.remove('start'); if (shrunk) $('dims').textContent += ' It was shrunk so phones can handle it.';
   if (name) $('name').value = name.replace(/\.\w+$/, '').replace(/[\s_]+/g, '_').replace(/_?render$/i, '') + '_Render';
   refresh(all()); fit(); setBusy(false);
-  setOp(clear ? 'add' : 'new'); setTool('pick'); S.fresh = !clear; for (const k of ['guess', 'studied', 'cut', 'tap', 'all']) delete document.body.dataset[k]; prepare(); setBusy(false); say(clear ? 'This picture is already transparent. Every tool still works on it.' : samOn || STRONG[model] ? '' : 'Tap the character'); if (samOn) samStudy().catch(samFail); else if (STRONG[model] && !clear) cutAll();
+  setOp(clear ? 'add' : 'new'); setTool('pick'); S.fresh = !clear; for (const k of ['guess', 'studied', 'cut', 'tap', 'all']) delete document.body.dataset[k]; if (samOn) setPart(false); prepare(); setBusy(false); say(clear ? 'This picture is already transparent. Every tool still works on it.' : samOn || STRONG[model] ? '' : 'Tap the character'); if (samOn) samStudy().catch(samFail); else if (STRONG[model] && !clear) cutAll();
 }
 
 /* ---------- picture data ---------- */
@@ -433,12 +433,12 @@ function setTool(t) {
   all$('[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === t)); const H = HELP[t]; $('help').textContent = typeof H === 'string' ? H : S?.fresh && H.new && op !== 'take' ? H.new : H[op]; $('toolName').textContent = NAMES[t]; $('opRow').hidden = t === 'pan';
   $('pickRow').hidden = t !== 'pick'; $('sizeRow').hidden = t !== 'brush'; $('tolRow').hidden = t !== 'wand'; $('snapRow').hidden = t !== 'lasso'; draw();
 }
-all$('[data-op]').forEach(b => b.onclick = () => setOp(b.dataset.op, true)); $('autoAll').onclick = () => cutAll();
+all$('[data-op]').forEach(b => b.onclick = () => { setOp(b.dataset.op, true); if (samOn && op === 'new') setPart(false); }); $('autoAll').onclick = () => cutAll();
 $('guide').onclick = () => $('tour').showModal();
 // Test modules: one at a time. Picking one uses it from now on.
-const ABOUT = {auto: 'The normal cutter. Fastest, and good for most pictures.', max: 'A bigger automatic cutter. Downloads 65 MB once. Works without a graphics card too, only slower.', toon: 'BiRefNet trained on anime. Downloads 492 MB once and needs a graphics card.', sam: 'Meta\u2019s newest tap model. Downloads 320 MB once and needs a graphics card. Best when characters overlap.'};
+const ABOUT = {auto: 'The normal cutter. Fastest, and good for most pictures.', max: 'A bigger automatic cutter. Downloads 65 MB once. Works without a graphics card too, only slower.', toon: 'BiRefNet trained on anime. About 15 to 30 seconds a picture. It gives up on some very busy pictures. Downloads 492 MB once and needs a graphics card.', sam: 'Best when characters overlap. Studies each new picture for about 30 seconds, then a tap takes about 3. Tap the character first, then Add missing parts. Downloads 320 MB once and needs a graphics card.'};
 function pickModule(m) { all$('[data-module]').forEach(b => b.setAttribute('aria-pressed', b.dataset.module === m)); $('modAbout').textContent = ABOUT[m]; $('mixRow').hidden = !STRONG[m]; }
-function setModel(m) { model = m; samOn = false; pickModule(m); }
+function setModel(m) { if (samOn) setPart(false); model = m; samOn = false; pickModule(m); }
 all$('[data-tool]').forEach(b => b.onclick = () => setTool(b.dataset.tool));
 $('whole').onclick = () => setPart(false); $('piece').onclick = () => setPart(true);
 $('stick').onclick = () => { sticky = !sticky; store.set('sticky', sticky ? null : '0'); $('stick').setAttribute('aria-pressed', sticky); }; $('stick').setAttribute('aria-pressed', sticky);
