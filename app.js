@@ -15,7 +15,7 @@ function say(text, {stay = false, part} = {}) {
 }
 
 /* ---------- cutting (in a worker, on this device) ---------- */
-const worker = new Worker(new URL('worker.js?v=12', import.meta.url), {type: 'module'}), waiting = new Map();
+const worker = new Worker(new URL('worker.js?v=13', import.meta.url), {type: 'module'}), waiting = new Map();
 let seq = 0;
 const TOTAL = {engine: 14.85e6, engineg: 28.75e6, model: 44.07e6, max: 64.85e6, sam: 13.92e6, toon: 492.4e6}, WHAT = {engineg: 'Getting the cutter ready', sam: 'Getting the cutter ready', toon: 'Downloading ToonOut, 492 MB, first time only', max: 'Downloading the strong model, 65 MB, first time only', engine: 'Getting the cutter ready', model: 'Downloading an AI model, 44 MB, first time only'}; let kind = 'art';
 worker.onmessage = ({data}) => {
@@ -23,6 +23,7 @@ worker.onmessage = ({data}) => {
   if (data.tile) w.tile?.(data);
   if (data.tile) return say(w.what, {stay: true, part: data.tile});
   if (data.preview) { w.preview?.(data.preview); return; }
+  if (data.note) { w.quiet ? w.quiet(data.note, data.part, true) : say(data.note, {stay: true, part: data.part}); return; }
   if (data.engine) { document.body.dataset.engine = data.engine; return; } if (data.guess || data.studied) { w.preview?.(data); return; }
   if (w.quiet) { if (data.got && TOTAL[data.label]) w.quiet(WHAT[data.label], data.got / TOTAL[data.label]); if (data.stage || data.got) return; }
   if (data.stage) return pace(data.stage === 'cutting' ? 'Taking a closer look' : data.stage === 'looking' ? 'Finding the character' : data.stage === 'details' ? 'Adding small details' : data.stage === 'strong' ? 'BiRefNet at work' : data.stage === 'toon' ? 'ToonOut at work' : w.what, data.stage);
@@ -84,9 +85,9 @@ function prepare() {
 function ready(mine) {
   store.set('trying', '1');
   const t = performance.now(); let shown = false; const strong = STRONG[model] ? model : null;
-  const quiet = (text, k) => { if (S === mine && (wanted || (!S.guess && k < .98))) { shown = true; say(text, {stay: true, part: k}); } };
+  const quiet = (text, k, must) => { if (S === mine && (must || wanted || (!S.guess && k < .98))) { shown = true; say(text, {stay: true, part: k}); } };
   return send({ready: {key: S.id, size: $('light').checked ? 768 : 1024, strong, mix: $('mix').checked}}, '', null, {quiet, preview: d => { if (S !== mine) return; if (d.guess) { S.guess = d.guess; S.cover = d.cover; document.body.dataset.guess = Math.round(performance.now() - t); if (shown) { shown = false; say(''); } S.gotGuess(); } if (d.studied) { S.studied = S.id; document.body.dataset.studied = Math.round(performance.now() - t); S.gotStudy(); } }}).then(r => {
-    store.set('trying', null); store.set('crashes', null); if (S !== mine || r.stale) return; S.ready = r.mask; S.gaveUp = !!r.gaveUp; S.readyTint = r.tint || null; S.gotGuess(); S.gotStudy(); document.body.dataset.cut = JSON.stringify({sec: Math.round((performance.now() - t) / 100) / 10, cover: r.cover, used: r.used}); if (shown) say('');
+    store.set('trying', null); store.set('crashes', null); if (S !== mine || r.stale) return; S.ready = r.mask; S.gaveUp = !!r.gaveUp; S.manga = !!r.manga; if (r.used === 'loriii') { store.set('best', '1'); document.body.dataset.times = JSON.stringify(r.times); } S.readyTint = r.tint || null; S.gotGuess(); S.gotStudy(); document.body.dataset.cut = JSON.stringify({sec: Math.round((performance.now() - t) / 100) / 10, cover: r.cover, used: r.used}); if (shown) say('');
     lookForPeople(r.core);
   }).catch(e => { store.set('trying', null); if (S !== mine) return; S.gotGuess(); S.gotStudy(); S.broken = e; if (strong) { failed(e); return prepare(); } say('The cutter could not start: ' + e.message, {stay: true}); });
 }
@@ -192,12 +193,12 @@ function failed(e) {
   if (!$('light').checked && /memory|alloc|range|abort/i.test(e.message)) { $('light').checked = true; say('This device ran out of memory. Light mode is on for this visit, so please cut again.', {stay: true}); }
   else say('The cut failed: ' + e.message, {stay: true});
 }
-const STRONG = {max: 'BiRefNet', toon: 'ToonOut'};
+const STRONG = {loriii: 'LoRIII Cut', max: 'BiRefNet', toon: 'ToonOut'};
 // Cut every character at once, for people who do not want to tap.
 async function cutAll(at) {
   if (!S || busy) return; dropRope(); const mine = S, t = performance.now(); setBusy(true); wanted++; const slow = setTimeout(() => { if (S === mine && $('status').hidden) say((STRONG[model] || 'Still') + ' working on it', {stay: true}); }, 7000);
   try { if (!S.ready) scan(true); await S.steps?.done; if (S !== mine || !S.ready) return; await new Promise(ok => setTimeout(ok, calmly.matches ? 0 : Math.max(0, 900 - (performance.now() - t)))); say(''); if (S.ready.every(v => v < 100)) return say('No character found. Choose Restore and draw over them.', {stay: true});
-    scan(false); apply(S.ready, 'new', at, S.readyTint); if ($('light').checked) say('This is a rough cut, because light mode is on. Turn it off under More, Advanced.', {stay: true}); if (S.gaveUp && STRONG[model]) say(STRONG[model] + ' could not decide on this picture, so this is the normal cut.'); document.body.dataset.all = Math.round(performance.now() - t);
+    scan(false); apply(S.ready, 'new', at, S.readyTint); if ($('light').checked) say('This is a rough cut, because light mode is on. Turn it off under More, Advanced.', {stay: true}); if (S.gaveUp && STRONG[model]) say(STRONG[model] + ' could not decide on this picture, so this is the normal cut.'); if (S.manga) say('This looks like a manga page. The normal cutter is better at those, so it did this one.'); document.body.dataset.all = Math.round(performance.now() - t);
   } catch (e) { failed(e); } finally { clearTimeout(slow); wanted--; scan(false); setBusy(false); }
 }
 // Another model was chosen: prepare again, and refresh the cut if there is one.
@@ -452,13 +453,14 @@ $('back').onclick = () => setTool('pan'); $('one').onclick = () => { $('one').hi
 all$('[data-op]').forEach(b => b.onclick = () => { setOp(b.dataset.op); if (samOn && op === 'new') setPart(false); }); $('autoAll').onclick = () => { $('sheet').close(); cutAll(); };
 $('guide').onclick = () => $('tour').showModal();
 // Test modules: one at a time. Picking one uses it from now on.
-const ABOUT = {auto: 'The normal cutter. Fastest, and good for most pictures.', max: 'A bigger automatic cutter. Downloads 65 MB once. Works without a graphics card too, only slower.', toon: 'BiRefNet trained on anime. About 15 to 30 seconds a picture. It gives up on some very busy pictures. Downloads 492 MB once and needs a graphics card.', sam: 'Best when characters overlap. Studies each new picture for about 30 seconds, then a tap takes about 3. Tap the character first, then Add missing parts. Downloads 320 MB once and needs a graphics card.'};
-function pickModule(m) { all$('[data-module]').forEach(b => b.setAttribute('aria-pressed', b.dataset.module === m)); $('modAbout').textContent = ABOUT[m]; $('mixRow').hidden = !STRONG[m]; }
+const ABOUT = {auto: 'The normal cutter. Fastest, and good for most pictures.', loriii: 'Best quality. Three big models look at the picture and settle it together. Takes about a minute a picture.', max: 'A bigger automatic cutter. Downloads 65 MB once. Works without a graphics card too, only slower.', toon: 'BiRefNet trained on anime. About 15 to 30 seconds a picture. It gives up on some very busy pictures. Downloads 492 MB once and needs a graphics card.', sam: 'Best when characters overlap. Studies each new picture for about 30 seconds, then a tap takes about 3. Tap the character first, then Add missing parts. Downloads 320 MB once and needs a graphics card.'};
+function pickModule(m) { all$('[data-module]').forEach(b => b.setAttribute('aria-pressed', b.dataset.module === m)); $('modAbout').textContent = ABOUT[m]; $('getBest').hidden = true; $('mixRow').hidden = !STRONG[m] || m === 'loriii'; }
 function setModel(m) { if (samOn) setPart(false); model = m; samOn = false; pickModule(m); }
 all$('[data-tool]').forEach(b => b.onclick = () => { $('sheet').close(); if (!S) return; if (tool === b.dataset.tool) return setTool('pan'); if (main || tool === 'pan') op = b.dataset.tool === 'pick' || S.fresh || b.dataset.tool === 'recut' ? 'new' : 'take'; setTool(b.dataset.tool); });
 $('whole').onclick = () => setPart(false); $('piece').onclick = () => setPart(true);
 $('stick').onclick = () => { sticky = !sticky; store.set('sticky', sticky ? '1' : null); $('stick').setAttribute('aria-pressed', sticky); }; $('stick').setAttribute('aria-pressed', sticky);
-all$('[data-module]').forEach(b => b.onclick = async () => { const m = b.dataset.module; if (busy) return; if (m !== 'toon' && m !== 'max') $('sheet').close(); else $('sheet').close(); if (m === 'sam') { model = 'auto'; pickModule('sam'); await samStart(); if (samOn && S) { op = 'new'; part = false; setPart(false); setTool('pick'); } return; } const same = model === m && !samOn, wasSam = samOn; setModel(m); if (wasSam && m === 'auto') S?.steps?.done; else if (!same) again2(); });
+all$('[data-module]').forEach(b => b.onclick = async () => { const m = b.dataset.module; if (busy) return; if (m === 'loriii' && model !== m && !yesBest && !store.get('best')) { pickModule(m); $('modAbout').textContent = ABOUT.loriii + ' It downloads 1.3 GB once and needs a graphics card.' + (/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) ? ' Phones often do not have enough memory for it: the page may reload, and then the normal cutter comes back.' : ''); $('getBest').hidden = false; return; } if (m !== 'loriii') store.set('best', null); $('sheet').close(); if (m === 'sam') { model = 'auto'; pickModule('sam'); await samStart(); if (samOn && S) { op = 'new'; part = false; setPart(false); setTool('pick'); } return; } const same = model === m && !samOn, wasSam = samOn; setModel(m); if (wasSam && m === 'auto') S?.steps?.done; else if (!same) again2(); });
+let yesBest = false; $('getBest').onclick = () => { yesBest = true; navigator.storage?.persist?.().catch(() => {}); setModel('auto'); document.querySelector('[data-module=loriii]').click(); };
 $('mix').onchange = () => { if (STRONG[model]) again2(); };
 all$('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
 all$('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d) d.close(); }));
@@ -539,10 +541,10 @@ $('check').onclick = async () => {
 
 /* ---------- start ---------- */
 // Light mode is only kept when the person chose it. After a real crash it is used for that one visit, and only the second time in a row.
-store.set('light', null); $('light').checked = store.get('lite') === '1'; const crashes = store.get('trying') ? +store.get('crashes') + 1 : 0; store.set('trying', null); store.set('crashes', crashes || null);
+store.set('light', null); $('light').checked = store.get('lite') === '1'; const crashes = store.get('trying') ? +store.get('crashes') + 1 : 0; store.set('trying', null); store.set('crashes', crashes || null); const fell = crashes && store.get('best') && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent); if (fell) store.set('best', null);
 if (crashes > 1) { $('light').checked = true; say('This device ran out of memory twice, so this visit uses light mode. Cuts will be rougher.', {stay: true}); }
 addEventListener('pagehide', () => store.set('trying', null)); // leaving or reloading the page is not a crash
-setModel('auto'); setTool('pan'); if (store.get('size')) $('size').value = store.get('size'); $('size').dispatchEvent(new Event('input')); ring = 0; showBg(); document.body.dataset.ready = '1';
+setModel(store.get('best') ? 'loriii' : 'auto'); if (fell) { store.set('crashes', null); say('LoRIII Cut was interrupted last time, so the normal cutter is back. You can pick it again under More, Advanced.', {stay: true}); } setTool('pan'); if (store.get('size')) $('size').value = store.get('size'); $('size').dispatchEvent(new Event('input')); ring = 0; showBg(); document.body.dataset.ready = '1';
 globalThis.claude?.use?.('downloads').then(d => downloads = d, () => {});
 globalThis.claude?.use?.('sample').then(async s => { if (s && (await s.limits()).images) { sample = s; $('ai').hidden = false; } }).catch(() => {});
 
