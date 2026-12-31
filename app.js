@@ -15,7 +15,7 @@ function say(text, {stay = false, part} = {}) {
 }
 
 /* ---------- cutting (in a worker, on this device) ---------- */
-const worker = new Worker(new URL('worker.js?v=13', import.meta.url), {type: 'module'}), waiting = new Map();
+const worker = new Worker(new URL('worker.js?v=14', import.meta.url), {type: 'module'}), waiting = new Map();
 let seq = 0;
 const TOTAL = {engine: 14.85e6, engineg: 28.75e6, model: 44.07e6, max: 64.85e6, sam: 13.92e6, toon: 492.4e6}, WHAT = {engineg: 'Getting the cutter ready', sam: 'Getting the cutter ready', toon: 'Downloading ToonOut, 492 MB, first time only', max: 'Downloading the strong model, 65 MB, first time only', engine: 'Getting the cutter ready', model: 'Downloading an AI model, 44 MB, first time only'}; let kind = 'art';
 worker.onmessage = ({data}) => {

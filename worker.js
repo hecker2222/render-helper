@@ -3,7 +3,7 @@ import {fuse} from './fuse.js?v=5';
 import {unpack} from './pack.js?v=1';
 import {toonOut as fetchToon} from './toon.js?v=1';
 import {NETS, load as fetchBig, ready as bigReady} from './loriii.js?v=1';
-import {settleThree, ownColor, closeUp, cubic} from './loriii-fuse.js?v=1';
+import {settleThree, ownColor, closeUp, cubic} from './loriii-fuse.js?v=2';
 import {refineEdge, settle, solid} from './edge.js?v=5';
 let ort = null, gpu = false, live = null;
 // One model runs at a time. A tap goes to the front of the line, ahead of work done in the background.
