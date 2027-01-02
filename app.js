@@ -15,7 +15,7 @@ function say(text, {stay = false, part} = {}) {
 }
 
 /* ---------- cutting (in a worker, on this device) ---------- */
-const worker = new Worker(new URL('worker.js?v=14', import.meta.url), {type: 'module'}), waiting = new Map();
+const worker = new Worker(new URL('worker.js?v=15', import.meta.url), {type: 'module'}), waiting = new Map();
 let seq = 0;
 const TOTAL = {engine: 14.85e6, engineg: 28.75e6, model: 44.07e6, max: 64.85e6, sam: 13.92e6, toon: 492.4e6}, WHAT = {engineg: 'Getting the cutter ready', sam: 'Getting the cutter ready', toon: 'Downloading ToonOut, 492 MB, first time only', max: 'Downloading the strong model, 65 MB, first time only', engine: 'Getting the cutter ready', model: 'Downloading an AI model, 44 MB, first time only'}; let kind = 'art';
 worker.onmessage = ({data}) => {
@@ -198,7 +198,7 @@ const STRONG = {loriii: 'LoRIII Cut', max: 'BiRefNet', toon: 'ToonOut'};
 async function cutAll(at) {
   if (!S || busy) return; dropRope(); const mine = S, t = performance.now(); setBusy(true); wanted++; const slow = setTimeout(() => { if (S === mine && $('status').hidden) say((STRONG[model] || 'Still') + ' working on it', {stay: true}); }, 7000);
   try { if (!S.ready) scan(true); await S.steps?.done; if (S !== mine || !S.ready) return; await new Promise(ok => setTimeout(ok, calmly.matches ? 0 : Math.max(0, 900 - (performance.now() - t)))); say(''); if (S.ready.every(v => v < 100)) return say('No character found. Choose Restore and draw over them.', {stay: true});
-    scan(false); apply(S.ready, 'new', at, S.readyTint); if ($('light').checked) say('This is a rough cut, because light mode is on. Turn it off under More, Advanced.', {stay: true}); if (S.gaveUp && STRONG[model]) say(STRONG[model] + ' could not decide on this picture, so this is the normal cut.'); if (S.manga) say('This looks like a manga page. The normal cutter is better at those, so it did this one.'); document.body.dataset.all = Math.round(performance.now() - t);
+    scan(false); apply(S.ready, 'new', at, S.readyTint); if ($('light').checked) say('This is a rough cut, because light mode is on. Turn it off under More, Advanced.', {stay: true}); if (S.gaveUp && STRONG[model]) say(STRONG[model] + ' could not decide on this picture, so this is the normal cut.'); if (S.manga) say('This looks like black and white line art. The normal cutter is better at those, so it did this one.'); document.body.dataset.all = Math.round(performance.now() - t);
   } catch (e) { failed(e); } finally { clearTimeout(slow); wanted--; scan(false); setBusy(false); }
 }
 // Another model was chosen: prepare again, and refresh the cut if there is one.

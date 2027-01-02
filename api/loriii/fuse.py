@@ -12,6 +12,63 @@ SURE, EDGE = 0.75, 15
 FLAT, SAME = 6, 0.85
 
 
+def straight(piece, core):
+    """True if one side of a piece runs along a ruler: the edge of a picture panel, not of a character."""
+    solid = piece | core
+    ys, xs = np.nonzero(piece)
+    high, wide = np.ptp(ys) + 1, np.ptp(xs) + 1
+    sides = (
+        (piece[:, 1:] & ~solid[:, :-1], high),
+        (piece[:, :-1] & ~solid[:, 1:], high),
+        ((piece[1:] & ~solid[:-1]).T, wide),
+        ((piece[:-1] & ~solid[1:]).T, wide),
+    )
+    for edge, length in sides:
+        line = np.convolve(edge.sum(0), np.ones(3), "same")
+        line[:4] = line[-4:] = 0  # the edge of the picture itself does not count
+        if line.max() >= max(60, 0.8 * length):
+            return True
+    return False
+
+
+def lettering(shape):
+    """Marks rows of four or more loose bits of like height, which is what text looks like."""
+    n, label, stats, mid = cv2.connectedComponentsWithStats((shape > 0.2).astype("uint8"), connectivity=8)
+    if n < 6:
+        return None
+    area = stats[:, 4]
+    big = area[1:].max()
+    bits = [i for i in range(1, n) if area[i] >= 4 and area[i] < 0.01 * big and 3 <= stats[i, 3] <= 60 and stats[i, 2] < 4 * stats[i, 3]]
+    text, done = [], set()
+    for i in sorted(bits, key=lambda i: stats[i, 0]):
+        if i in done:
+            continue
+        row, last = [i], i
+        for j in sorted(bits, key=lambda j: stats[j, 0]):
+            h = max(stats[last, 3], stats[j, 3])
+            gap = stats[j, 0] - stats[last, 0] - stats[last, 2]
+            if j in row or stats[j, 0] <= stats[last, 0] or gap > 3 * h:
+                continue
+            if abs(mid[j][1] - mid[last][1]) < 0.4 * h and min(stats[last, 3], stats[j, 3]) > 0.5 * h:
+                row.append(j)
+                last = j
+        if len(row) >= 4:
+            text += row
+            done.update(row)
+    if not text:
+        return None
+    # Single letters and dots around a line of text belong to it.
+    lines = np.zeros(shape.shape, "uint8")
+    for i in text:
+        x, y, w, h, _ = stats[i]
+        lines[max(0, y - 4 * h) : y + 5 * h, max(0, x - 12 * h) : x + w + 12 * h] = 1
+    near = np.zeros(n, bool)
+    for i in range(1, n):
+        if area[i] < 0.01 * big and lines[int(mid[i][1]), int(mid[i][0])]:
+            near[i] = True
+    return near[label]
+
+
 def backdrop(lab, step, top):
     """Marks every point whose color also appears in what all models call background. The blur makes near colors count."""
     away = cv2.erode((top < 0.05).astype("uint8"), np.ones((7, 7), "uint8")) > 0
@@ -84,10 +141,11 @@ def fuse(im, masks, log=None):
     step, near = cv2.dilate(step, k3), cv2.dilate(core.astype("uint8"), k5) > 0
 
     behind = backdrop(lab, step, top)
+    panel = [i for i in range(1, n) if stats[i][4] >= 1500 and straight(label == i, core)]
     keep = np.zeros(core.shape, "uint8")
     for i in range(1, n):
         x, y, w, h, area = stats[i]
-        if area < 30:
+        if area < 30 or (panel and area >= 1500):  # a picture behind the character: only small things are saved
             continue
         box = np.s_[max(0, y - 3) : y + h + 3, max(0, x - 3) : x + w + 3]
         piece = label[box] == i
@@ -155,6 +213,9 @@ def fuse(im, masks, log=None):
         weak = (peak < 0.6)[label] & (label > 0)
         if weak.any():
             result = np.where(cv2.resize(cv2.dilate(weak.astype("uint8"), k3), (W, H), interpolation=cv2.INTER_NEAREST) > 0, 0, result)
+    text = lettering(shrink(result))
+    if text is not None:
+        result = np.where(cv2.resize(cv2.dilate(text.astype("uint8"), k3), (W, H), interpolation=cv2.INTER_NEAREST) > 0, 0, result)
     return np.clip((result - 0.03) / 0.94, 0, 1)
 
 

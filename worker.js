@@ -3,7 +3,7 @@ import {fuse} from './fuse.js?v=5';
 import {unpack} from './pack.js?v=1';
 import {toonOut as fetchToon} from './toon.js?v=1';
 import {NETS, load as fetchBig, ready as bigReady} from './loriii.js?v=1';
-import {settleThree, ownColor, closeUp, cubic} from './loriii-fuse.js?v=2';
+import {settleThree, ownColor, closeUp, cubic} from './loriii-fuse.js?v=3';
 import {refineEdge, settle, solid} from './edge.js?v=5';
 let ort = null, gpu = false, live = null;
 // One model runs at a time. A tap goes to the front of the line, ahead of work done in the background.
@@ -156,14 +156,14 @@ async function bigLook(net, bmp, N, id) {
   if (bad > a.length * .01) throw new Error('the graphics card returned an empty answer'); return cubic(a, N, N, bmp.width, bmp.height);
 }
 function square(bmp, N) { const n = N * N, c = new OffscreenCanvas(N, N), g = c.getContext('2d', {willReadFrequently: true}); g.imageSmoothingQuality = 'high'; g.drawImage(bmp, 0, 0, N, N); const d = g.getImageData(0, 0, N, N).data, t = new Float32Array(3 * n), M = [.485, .456, .406], S = [.229, .224, .225]; for (let k = 0; k < 3; k++) for (let i = 0; i < n; i++) t[k * n + i] = (d[i * 4 + k] / 255 - M[k]) / S[k]; return {t}; }
-async function trio(bmp, key, id) {
+async function trio(bmp, key, id, art) {
   const W = bmp.width, H = bmp.height, times = {}, old = () => key && now !== key; let k = 0;
   if (!await bigReady()) { const q = await navigator.storage?.estimate?.().catch(() => null); if (q && q.quota - q.usage < 1.5e9) throw new Error('LoRIII Cut needs 1.4 GB of free space on this device'); }
   const withNet = (name, fn) => turn(async () => { await boot(id); if (!gpu) throw new Error('LoRIII Cut needs a graphics card and the newest Chrome or Edge'); const N = NETS[name][1], at = ++k; await drop(); const t0 = performance.now();
     const {net, data} = await fetchBig(name, await get([`g/lor-${N}.bin`], id, 'plan'), (got, of) => self.postMessage({id, note: `Downloading LoRIII Cut, part ${at} of 3, first time only`, part: got / of})); self.postMessage({id, note: `LoRIII Cut is working, step ${at} of 3`, part: (at - .7) / 3}); const t1 = performance.now();
     const s = await ort.InferenceSession.create(net, {executionProviders: ['webgpu'], externalData: [{path: 'f', data}]}), t2 = performance.now(); try { return await fn(s, N); } finally { times[name] = [t1 - t0, t2 - t1, performance.now() - t2].map(Math.round); await s.release(); } });
   let part = null, near = null; const first = await withNet('general', async (s, N) => { const m = await bigLook(s, bmp, N, id); near = closeUp(m, W, H); if (near) { const c = new OffscreenCanvas(near.w, near.h); c.getContext('2d').drawImage(bmp, near.x, near.y, near.w, near.h, 0, 0, near.w, near.h); part = {c, m: await bigLook(s, Object.assign(c), N, id)}; } return m; });
-  if (old()) return {stale: true}; const two = [], whole = [];
+  if (old()) return {stale: true}; if (art) { let a = 0, b = 0; for (let i = 0; i < first.length; i++) { const p = art.mask[i] > 127, q = first[i] > .5; if (p && q) a++; if (p || q) b++; } if (a < .8 * Math.max(1, b)) return {...art, manga: true}; } const two = [], whole = [];
   for (const name of ['dynamic', 'high']) { await withNet(name, async (s, N) => { if (part) two.push(await bigLook(s, part.c, N, id)); else whole.push(await bigLook(s, bmp, N, id)); }); if (old()) return {stale: true}; }
   let F; if (part) { const q = settleThree(pixels(part.c), near.w, near.h, [part.m, ...two]); let both = 0, one = 0; for (let y = 0, i = 0; y < near.h; y++) for (let x = 0; x < near.w; x++, i++) { const a = first[(near.y + y) * W + near.x + x] > .5, b = Math.max(Math.min(part.m[i], two[0][i]), Math.min(Math.max(part.m[i], two[0][i]), two[1][i])) > .5; if (a && b) both++; if (a || b) one++; }
     if (both > .7 * Math.max(1, one)) { F = new Float32Array(W * H); for (let y = 0; y < near.h; y++) F.set(q.subarray(y * near.w, (y + 1) * near.w), (near.y + y) * W + near.x); }
@@ -171,8 +171,8 @@ async function trio(bmp, key, id) {
   const g = pixels(bmp); F ??= settleThree(g, W, H, [first, ...whole]); const mask = new Uint8Array(W * H); for (let i = 0; i < mask.length; i++) mask[i] = F[i] * 255 + .5;
   return {mask, tint: ownColor(g, W, H, F), cover: covered(mask), used: 'loriii', core: mask.slice(), times};
 }
-// Black and white pages with speech bubbles: the big models keep the bubbles, so the normal cutter does those.
-function manga(bmp) { const s = sized(bmp, 1500); let c = 0; const n = s.w * s.h; for (let i = 0; i < n * 4; i += 4) if (Math.max(s.d[i], s.d[i + 1], s.d[i + 2]) - Math.min(s.d[i], s.d[i + 1], s.d[i + 2]) > 24) c++; return c < .02 * n && !!findBubbles(s.d, s.w, s.h).mask; }
+// Black and white line art: nearly all grey and mostly paper white. The big models often keep only the ink there.
+function lineArt(bmp) { const s = sized(bmp, 800), n = s.w * s.h; let c = 0, white = 0; for (let i = 0; i < n * 4; i += 4) { const a = Math.min(s.d[i], s.d[i + 1], s.d[i + 2]); if (Math.max(s.d[i], s.d[i + 1], s.d[i + 2]) - a > 24) c++; if (a > 235) white++; } return c < .02 * n && white > .3 * n; }
 function agree(a, b) { const w = 160, h = Math.max(1, Math.round(160 * b.r.h / b.r.w)), A = answer(a, w, h), B = answer(b, w, h); let both = 0, only = 0; for (let i = 0; i < A.length; i++) if (B[i] > .5) { if (A[i] > .15) both++; else only++; } return both > 0 && only < .1 * (both + only); }
 async function identify(bmp, size, id, strong, key, mix) {
   const W = bmp.width, H = bmp.height, s = sized(bmp, 1500);
@@ -425,7 +425,7 @@ let now = null;
 async function prep(bmp, {key, size, strong, mix}, id) {
   now = key; const old = () => now !== key; const quick = await look(bmp, 'anime', 640, id, null, key); if (old()) return {stale: true};
   self.postMessage({id, guess: solid(enlarge(quick.p, quick.r, bmp, quick.N)), cover: quick.cover}); await study(bmp, key, id, true); if (old()) return {stale: true}; self.postMessage({id, studied: true});
-  if (strong === 'loriii') { if (!manga(bmp)) return trio(bmp, key, id); return {...await smart(bmp, size, id, null, key), manga: true}; }
+  if (strong === 'loriii') { const art = lineArt(bmp) ? await smart(bmp, size, id, null, key) : null; return art?.stale ? art : trio(bmp, key, id, art); }
   return smart(bmp, size, id, strong, key, mix);
 }
 // On a return visit the models are already here, so get them running before a picture is opened.

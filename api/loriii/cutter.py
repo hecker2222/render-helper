@@ -10,6 +10,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageOps
 
+from . import manga
 from .fuse import fuse
 from .net import load
 
@@ -66,8 +67,16 @@ class Cutter:
         if self.device == "cuda":
             self.kind = torch.bfloat16 if torch.cuda.is_bf16_supported(including_emulation=False) else torch.float16
         else:
-            self.kind = torch.bfloat16
+            fast = torch.cpu._is_avx512_bf16_supported() or torch.cpu._is_amx_tile_supported()  # older processors only imitate it, which is slower
+            self.kind = torch.bfloat16 if fast else torch.float32
         # A graphics card holds all three. Without one they are loaded in turn, to fit in ordinary memory.
+        weights = dict(weights)
+        drawn = weights.pop("drawn", None)
+        self.drawn = None
+        if drawn:
+            import onnxruntime
+
+            self.drawn = onnxruntime.InferenceSession(str(drawn), providers=["CPUExecutionProvider"])
         self.weights = weights
         self.nets = {name: load(path).to(self.device) for name, path in weights.items()} if self.device == "cuda" else {}
         self.lock = threading.Lock()
@@ -80,7 +89,7 @@ class Cutter:
             size = tuple(min(2560, max(256, round(v * k / 32) * 32)) for v in im.size)
         x = torch.from_numpy(np.asarray(im.resize(size, Image.BICUBIC)).copy()).permute(2, 0, 1) / 255.0
         x = ((x - MEAN) / STD)[None].to(self.device)
-        with torch.inference_mode(), torch.autocast(self.device, dtype=self.kind):
+        with torch.inference_mode(), torch.autocast(self.device, dtype=self.kind if self.kind != torch.float32 else torch.bfloat16, enabled=self.kind != torch.float32):
             net = self.nets.get(name) or load(self.weights[name])
             y = net(x)[0, 0].float()
         del net
@@ -91,7 +100,12 @@ class Cutter:
 
     def cut(self, im, log=None):
         with self.lock:
+            art = manga.cut(im, self.drawn) if self.drawn and manga.line_art(im) else None
             first = self.look(im, "general")
+            if art is not None:  # on line art the big models are only right when they see the same whole character
+                a, b = art > 0.5, first > 0.5
+                if (a & b).sum() < 0.8 * max(1, (a | b).sum()):
+                    return self.picture(art)
             near = self.closer(im, first)
             if near:  # a small character is cut from close up, so fingers and hair are not lost
                 part = im.crop(near)
