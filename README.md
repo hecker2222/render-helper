@@ -1,5 +1,7 @@
 # Render Helper
 
+> **Under development.** Testing is paused while the cutter is being rebuilt. Please don't test this version or report problems for now.
+
 Cuts out, cleans up and upscales character images in the browser. Pictures stay on the visitor's device. Unofficial, not made by VS Battles Wiki or Fandom.
 
 ## Put it online with GitHub Pages

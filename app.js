@@ -550,3 +550,6 @@ globalThis.claude?.use?.('sample').then(async s => { if (s && (await s.limits())
 
 // Models that are already on this device start warming up right away.
 { const id = ++seq; waiting.set(id, {ok: d => { document.body.dataset.warm = d.cold ? 'cold' : 'yes'; }, no: () => {}, quiet: () => {}}); worker.postMessage({id, heat: true}); }
+
+// Testing is paused. Opening anyway lasts until the page is loaded again.
+document.getElementById('anyway').onclick = () => document.getElementById('pause').remove();

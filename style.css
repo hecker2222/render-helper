@@ -88,3 +88,7 @@ details{border-top:1px solid var(--line);margin-top:14px}summary{list-style:none
 #view{cursor:crosshair}#view[data-with=pan]{cursor:grab}#view[data-with=brush],#view[data-with=pen]{cursor:none}
 @media(min-width:900px){nav{grid-template-columns:1fr;max-width:none}#more{display:none}nav button{min-height:70px}aside #opts{min-height:150px}#idle{text-align:left}#mainRow p{text-align:left}#mainRow{order:0}#sizeRow{flex-wrap:wrap}#sizeRow input{flex:1;width:auto}#sizeRow>button{min-height:34px}#less,#moreSize{width:34px}#stick{width:100%}#kit{grid-template-columns:1fr 1fr}#kit button{grid-auto-flow:column;justify-content:start;min-height:42px;padding:0 10px;gap:8px}aside summary{font-size:15px;min-height:44px}aside details>p{font-size:13px}aside #about{display:flex;flex-wrap:wrap}aside #about b{flex:1}aside #about p{order:3;flex:1 0 100%}#one{bottom:20px}}
 @media(max-width:899px) and (max-height:500px){#opts{min-height:44px}#mainRow p,#about p{display:none}#opts:has(#sizeRow:not([hidden])){display:grid;grid-template-columns:1fr 1fr;align-items:center}}
+
+/* shown while testing is paused */
+#pause{position:fixed;inset:0;z-index:50;display:grid;place-items:center;padding:24px;background:var(--bg);text-align:center}#pause>div{max-width:440px;display:grid;gap:14px;justify-items:center}#pause button{margin-top:10px}#dev{white-space:nowrap;margin:0 4px;color:#ffd45c}@media(max-width:420px){#dev{font-size:10px;padding:1px 6px}}
+@media(max-width:899px){body:not(.start) #dev{display:none}}
